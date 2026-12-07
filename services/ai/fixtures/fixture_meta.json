@@ -1,0 +1,8 @@
+{
+  "model_version": "synthetic-poc-1",
+  "license": "MIT (synthetic M0 PoC fixture)",
+  "onnx_sha256": "e77454e249993e8cdf1947d6c77c381f7caafb944aa2f7245385fca5135c7696",
+  "valid_png_sha256": "a9672c74994e05a0e5f2b33803805c5fc3cf9f8c5d319a7ad4f896c93c68dae5",
+  "blurry_png_sha256": "23310aa5dfb38d6ddf342bb39eb48eaddef63d8d162b2c1ba6cde6f8ba507764",
+  "parity_max_abs_diff": 8.940696716308594e-08
+}
