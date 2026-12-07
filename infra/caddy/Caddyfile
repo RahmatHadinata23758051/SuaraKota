@@ -1,0 +1,21 @@
+:8080 {
+	# Block all internal service routes from external/reverse-proxy access
+	@internal path /internal/*
+	handle @internal {
+		respond "Forbidden" 403
+	}
+
+	# Better Auth routes
+	handle /api/auth/* {
+		reverse_proxy host.docker.internal:3001
+	}
+
+	# Core Domain API routes
+	handle /api/v1/* {
+		reverse_proxy host.docker.internal:3000
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}
