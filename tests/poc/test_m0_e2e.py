@@ -353,38 +353,44 @@ def test_mfa_assurance_observer_jwks_rotation_and_deactivation() -> None:
 def test_20_concurrent_claims_single_owner() -> None:
     uid = uuid.uuid4().hex[:8]
     pw = "RacePass123!"
-    tokens: list[str] = []
-    # Provision 20 distinct operators (or 5 operators with 20 concurrent calls; let's do 20 distinct operators!)
+    clients: list[httpx.Client] = []
+    # Provision 20 distinct operators and keep session clients to refresh short-lived JWTs right before burst
     for i in range(20):
         em = f"race_{uid}_{i}@example.test"
         provision_cli("--action", "create", "--email", em, "--name", f"Race Op {i}", "--phone", "0812000000", "--role", "operator", "--password", pw)
-        _, jwt_tok = enroll_and_login_staff_mfa(em, pw, auth_base=AUTH_DIRECT_URL)
-        tokens.append(jwt_tok)
+        c, _ = enroll_and_login_staff_mfa(em, pw, auth_base=AUTH_DIRECT_URL)
+        clients.append(c)
 
-    inc_id = str(uuid.uuid4())
-    psql_exec(
-        f"INSERT INTO app.incidents (id, public_ref, category_id, location, status, visibility) SELECT '{inc_id}', 'SK-RACE-{uid}', id, ST_SetSRID(ST_MakePoint(105.25, -5.40), 4326)::geography, 'submitted', 'private' FROM app.categories WHERE code='road_damage';"
-    )
+    try:
+        tokens = [c.get("/api/auth/token").json()["token"] for c in clients]
 
-    def attempt(tok: str) -> int:
-        r = httpx.post(
-            f"{CORE_DIRECT_URL}/api/v1/ops/incidents/{inc_id}/claim",
-            headers={"Authorization": f"Bearer {tok}"},
-            json={"revision": 1},
-            timeout=10.0,
+        inc_id = str(uuid.uuid4())
+        psql_exec(
+            f"INSERT INTO app.incidents (id, public_ref, category_id, location, status, visibility) SELECT '{inc_id}', 'SK-RACE-{uid}', id, ST_SetSRID(ST_MakePoint(105.25, -5.40), 4326)::geography, 'submitted', 'private' FROM app.categories WHERE code='road_damage';"
         )
-        return r.status_code
 
-    with ThreadPoolExecutor(max_workers=20) as ex:
-        statuses = list(ex.map(attempt, tokens))
+        def attempt(tok: str) -> int:
+            r = httpx.post(
+                f"{CORE_DIRECT_URL}/api/v1/ops/incidents/{inc_id}/claim",
+                headers={"Authorization": f"Bearer {tok}"},
+                json={"revision": 1},
+                timeout=10.0,
+            )
+            return r.status_code
 
-    assert statuses.count(200) == 1, f"Expected 1 winner, got: {statuses}"
-    assert statuses.count(409) == 19, f"Expected 19 conflicts, got: {statuses}"
+        with ThreadPoolExecutor(max_workers=20) as ex:
+            statuses = list(ex.map(attempt, tokens))
 
-    active_count = int(
-        psql_exec(f"SELECT count(*) FROM app.assignments WHERE incident_id = '{inc_id}' AND released_at IS NULL;").stdout.strip()
-    )
-    assert active_count == 1
+        assert statuses.count(200) == 1, f"Expected 1 winner, got: {statuses}"
+        assert statuses.count(409) == 19, f"Expected 19 conflicts, got: {statuses}"
+
+        active_count = int(
+            psql_exec(f"SELECT count(*) FROM app.assignments WHERE incident_id = '{inc_id}' AND released_at IS NULL;").stdout.strip()
+        )
+        assert active_count == 1
+    finally:
+        for c in clients:
+            c.close()
 
 
 def test_outbox_crash_recovery_fencing_ai_outage_and_override() -> None:
