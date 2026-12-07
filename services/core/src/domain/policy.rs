@@ -83,7 +83,7 @@ pub struct PolicyError {
     pub message: &'static str,
 }
 
-pub fn require_verified_citizen(actor: &VerifiedActor) -> Result<(), PolicyError> {
+pub fn require_citizen(actor: &VerifiedActor) -> Result<(), PolicyError> {
     if AppRole::parse(&actor.role) != Some(AppRole::Citizen) {
         return Err(PolicyError {
             status: StatusCode::FORBIDDEN,
@@ -91,6 +91,11 @@ pub fn require_verified_citizen(actor: &VerifiedActor) -> Result<(), PolicyError
             message: "Only citizens may perform this action",
         });
     }
+    Ok(())
+}
+
+pub fn require_verified_citizen(actor: &VerifiedActor) -> Result<(), PolicyError> {
+    require_citizen(actor)?;
     if !actor.email_verified {
         return Err(PolicyError {
             status: StatusCode::FORBIDDEN,
@@ -220,6 +225,60 @@ pub fn validate_score(score: f64) -> Result<(), PolicyError> {
     Ok(())
 }
 
+pub fn validate_location_source(raw: &str) -> Result<&'static str, PolicyError> {
+    match raw {
+        "gps" => Ok("gps"),
+        "gps_adjusted" => Ok("gps_adjusted"),
+        "manual_pin" => Ok("manual_pin"),
+        _ => Err(PolicyError {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "INVALID_LOCATION_SOURCE",
+            message: "Location source must be gps, gps_adjusted, or manual_pin",
+        }),
+    }
+}
+
+pub fn parse_bbox(raw: &str) -> Result<(f64, f64, f64, f64), PolicyError> {
+    let parts: Vec<&str> = raw.split(',').collect();
+    if parts.len() != 4 {
+        return Err(PolicyError {
+            status: StatusCode::BAD_REQUEST,
+            code: "INVALID_BBOX",
+            message: "bbox must contain 4 numbers: min_lng,min_lat,max_lng,max_lat",
+        });
+    }
+    let parsed: Vec<f64> = parts
+        .iter()
+        .filter_map(|p| p.trim().parse::<f64>().ok())
+        .collect();
+    if parsed.len() != 4 {
+        return Err(PolicyError {
+            status: StatusCode::BAD_REQUEST,
+            code: "INVALID_BBOX",
+            message: "bbox must contain valid finite coordinates",
+        });
+    }
+    let (min_lng, min_lat, max_lng, max_lat) = (parsed[0], parsed[1], parsed[2], parsed[3]);
+    validate_coordinates(min_lat, min_lng).map_err(|_| PolicyError {
+        status: StatusCode::BAD_REQUEST,
+        code: "INVALID_BBOX",
+        message: "bbox minimum coordinates out of WGS84 bounds",
+    })?;
+    validate_coordinates(max_lat, max_lng).map_err(|_| PolicyError {
+        status: StatusCode::BAD_REQUEST,
+        code: "INVALID_BBOX",
+        message: "bbox maximum coordinates out of WGS84 bounds",
+    })?;
+    if min_lng >= max_lng || min_lat >= max_lat {
+        return Err(PolicyError {
+            status: StatusCode::BAD_REQUEST,
+            code: "INVALID_BBOX",
+            message: "bbox min coordinates must be strictly smaller than max coordinates",
+        });
+    }
+    Ok((min_lng, min_lat, max_lng, max_lat))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -322,5 +381,30 @@ mod tests {
         assert!(validate_score(100.0).is_ok());
         assert!(validate_score(-0.1).is_err());
         assert!(validate_score(100.1).is_err());
+    }
+
+    #[test]
+    fn validates_location_source_and_bbox() {
+        assert_eq!(validate_location_source("gps"), Ok("gps"));
+        assert_eq!(validate_location_source("gps_adjusted"), Ok("gps_adjusted"));
+        assert_eq!(validate_location_source("manual_pin"), Ok("manual_pin"));
+        assert_eq!(
+            validate_location_source("spoofed").unwrap_err().code,
+            "INVALID_LOCATION_SOURCE"
+        );
+
+        let bbox = parse_bbox("105.20,-5.45,105.30,-5.35").expect("valid bbox");
+        assert_eq!(bbox, (105.2, -5.45, 105.3, -5.35));
+        assert_eq!(parse_bbox("105.2,-5.4").unwrap_err().code, "INVALID_BBOX");
+        assert_eq!(
+            parse_bbox("105.3,-5.45,105.2,-5.35").unwrap_err().code,
+            "INVALID_BBOX"
+        );
+        assert_eq!(
+            parse_bbox("NaN,-5.45,105.3,-5.35").unwrap_err().code,
+            "INVALID_BBOX"
+        );
+        assert!(require_citizen(&actor("citizen", false, false)).is_ok());
+        assert!(require_citizen(&actor("operator", true, true)).is_err());
     }
 }
