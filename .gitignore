@@ -2,6 +2,7 @@
 ml/datasets/raw/
 ml/datasets/processed/
 ml/weights/
+services/ai/models/
 *.onnx
 *.pt
 *.pth
