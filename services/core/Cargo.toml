@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "suarakota-worker"
 path = "src/bin/worker.rs"
 
+[[bin]]
+name = "suarakota-migrate"
+path = "src/bin/migrate.rs"
+
 [dependencies]
 laravel-rust = { version = "=0.2.0", default-features = false, features = ["database-postgres"] }
 axum = { version = "0.8", features = ["multipart"] }
