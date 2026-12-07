@@ -175,3 +175,134 @@ export interface ActorContext {
   email_verified: boolean;
   mfa_verified_in_session: boolean;
 }
+
+export interface CitizenReopenSummary {
+  reopen_request_id: string;
+  incident_id: string;
+  public_ref: string;
+  incident_status: string;
+  cycle: number;
+  reason: string;
+  status: string;
+  decision_reason: string | null;
+  decided_at: string | null;
+  created_at: string;
+}
+
+export interface OpsQueueItem {
+  id: string;
+  public_ref: string;
+  category: string;
+  category_label: string;
+  status: string;
+  visibility: string;
+  cycle: number;
+  revision: number;
+  public_title: string | null;
+  system_priority: number | null;
+  effective_priority: number | null;
+  unknown_score: boolean;
+  critical_flag: boolean;
+  report_count: number;
+  pending_reopen_count: number;
+  created_at: string;
+}
+
+export interface OpsAssignmentSummary {
+  assignment_id: string;
+  purpose: string;
+  claimed_at: string;
+  released_at: string | null;
+  release_reason: string | null;
+  incident_id: string;
+  public_ref: string;
+  category: string;
+  category_label: string;
+  status: string;
+  visibility: string;
+  cycle: number;
+  revision: number;
+  public_title: string | null;
+  effective_priority: number | null;
+  critical_flag: boolean;
+}
+
+export interface OpsIncidentDetail {
+  id: string;
+  public_ref: string;
+  category: string;
+  category_label: string;
+  location: { lat: number; lng: number };
+  status: string;
+  visibility: string;
+  cycle: number;
+  revision: number;
+  public_title: string | null;
+  agency_text: string | null;
+  system_priority: number | null;
+  effective_priority: number | null;
+  manual_override_active: boolean;
+  critical_flag: boolean;
+  published_at: string | null;
+  verified_at: string | null;
+  resolved_at: string | null;
+  created_at: string;
+  active_assignment: {
+    assignment_id: string;
+    operator_id: string;
+    is_mine: boolean;
+    purpose: string;
+    claimed_at: string;
+  } | null;
+  reports: Array<{
+    id: string;
+    reference: string;
+    cycle: number;
+    review_state: string;
+    review_reason: string | null;
+    description: string | null;
+    lat: number;
+    lng: number;
+    gps_accuracy_m: number | null;
+    location_source: string;
+    created_at: string;
+  }>;
+  media: Array<{
+    id: string;
+    report_id: string | null;
+    incident_id: string | null;
+    reopen_request_id: string | null;
+    kind: string;
+    moderation_state: string;
+    width: number;
+    height: number;
+  }>;
+  reopen_requests: Array<{
+    id: string;
+    cycle: number;
+    reason: string;
+    status: string;
+    decision_reason: string | null;
+    decided_at: string | null;
+    created_at: string;
+  }>;
+  status_events: Array<{
+    id: string;
+    cycle: number;
+    from_status: string | null;
+    to_status: string;
+    actor_subject: string | null;
+    reason: string | null;
+    occurred_at: string;
+  }>;
+  audit_events: Array<{
+    id: string;
+    actor_subject: string | null;
+    actor_role: string;
+    action: string;
+    entity_type: string;
+    entity_id: string | null;
+    safe_diff: unknown;
+    occurred_at: string;
+  }>;
+}

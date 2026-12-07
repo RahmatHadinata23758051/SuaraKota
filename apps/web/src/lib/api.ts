@@ -4,11 +4,15 @@ import type {
   ApiCollection,
   ApiErrorEnvelope,
   ApiSuccess,
+  CitizenReopenSummary,
   CitizenReportDetail,
   CitizenReportSummary,
   CreateReportPayload,
   CreateReportResponse,
   NearbyCandidate,
+  OpsAssignmentSummary,
+  OpsIncidentDetail,
+  OpsQueueItem,
   PublicCategory,
   PublicIncidentDetail,
   PublicIncidentSummary,
@@ -198,4 +202,201 @@ export async function fetchAuthorizedMediaObjectUrl(mediaId: string): Promise<st
   }
   const blob = await res.blob();
   return URL.createObjectURL(blob);
+}
+
+async function authJson<T>(
+  url: string,
+  method: "GET" | "POST",
+  body?: unknown,
+  extraHeaders?: Record<string, string>
+): Promise<T> {
+  const token = await requireBearerToken();
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${token}`,
+    ...(extraHeaders ?? {}),
+  };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  const res = await fetchJson<ApiSuccess<T>>(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  return res.data;
+}
+
+export async function createReopenRequest(
+  publicRef: string,
+  payload: { reason: string; media_ids: string[] },
+  idempotencyKey: string
+): Promise<{
+  reopen_request_id: string;
+  incident_id: string;
+  public_ref: string;
+  cycle: number;
+  status: string;
+  incident_status: string;
+}> {
+  return authJson(
+    `/api/v1/public/incidents/${encodeURIComponent(publicRef)}/reopen-requests`,
+    "POST",
+    payload,
+    { "Idempotency-Key": idempotencyKey }
+  );
+}
+
+export async function getMyReopenRequests(): Promise<CitizenReopenSummary[]> {
+  return authJson<CitizenReopenSummary[]>("/api/v1/me/reopen-requests", "GET");
+}
+
+export async function getOpsQueue(): Promise<OpsQueueItem[]> {
+  return authJson<OpsQueueItem[]>("/api/v1/ops/queue?limit=50", "GET");
+}
+
+export async function getMyAssignments(): Promise<OpsAssignmentSummary[]> {
+  return authJson<OpsAssignmentSummary[]>("/api/v1/ops/my-assignments", "GET");
+}
+
+export async function getOpsIncidentDetail(incidentId: string): Promise<OpsIncidentDetail> {
+  return authJson<OpsIncidentDetail>(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}`,
+    "GET"
+  );
+}
+
+export async function claimIncident(incidentId: string, revision: number): Promise<unknown> {
+  return authJson(`/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/claim`, "POST", {
+    revision,
+  });
+}
+
+export async function releaseIncident(
+  incidentId: string,
+  revision: number,
+  reason: string
+): Promise<unknown> {
+  return authJson(`/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/release`, "POST", {
+    revision,
+    reason,
+  });
+}
+
+export async function reviewReport(
+  reportId: string,
+  decision: "accepted" | "rejected",
+  reason?: string
+): Promise<unknown> {
+  return authJson(`/api/v1/ops/reports/${encodeURIComponent(reportId)}/review`, "POST", {
+    decision,
+    reason: reason ?? null,
+  });
+}
+
+export async function moderateMedia(
+  mediaId: string,
+  decision: "approved" | "rejected" | "revoked",
+  reason?: string,
+  incidentId?: string
+): Promise<unknown> {
+  return authJson(`/api/v1/ops/media/${encodeURIComponent(mediaId)}/moderate`, "POST", {
+    decision,
+    reason: reason ?? null,
+    incident_id: incidentId ?? null,
+  });
+}
+
+export async function verifyIncident(
+  incidentId: string,
+  payload: {
+    revision: number;
+    public_title: string;
+    public_summary: string;
+    approve_report_ids: string[];
+    approve_media_ids: string[];
+  }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/verify`,
+    "POST",
+    payload
+  );
+}
+
+export async function rejectIncident(
+  incidentId: string,
+  payload: { revision: number; reason: string; public_withdrawal_reason?: string }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/reject`,
+    "POST",
+    payload
+  );
+}
+
+export async function startIncident(
+  incidentId: string,
+  payload: { revision: number; agency_text?: string; reason?: string; public_summary?: string }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/start`,
+    "POST",
+    payload
+  );
+}
+
+export async function postIncidentUpdate(
+  incidentId: string,
+  payload: { revision: number; visibility: "internal" | "public"; summary: string }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/updates`,
+    "POST",
+    payload
+  );
+}
+
+export async function resolveIncident(
+  incidentId: string,
+  payload: { revision: number; proof_media_ids: string[]; public_summary: string }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/resolve`,
+    "POST",
+    payload
+  );
+}
+
+export async function setPriorityOverride(
+  incidentId: string,
+  payload: { revision: number; score: number | null; critical_flag: boolean; reason: string }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/priority-override`,
+    "POST",
+    payload
+  );
+}
+
+export async function revokePriorityOverride(
+  incidentId: string,
+  revision: number,
+  reason: string
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/priority-override/revoke`,
+    "POST",
+    { revision, reason }
+  );
+}
+
+export async function decideReopenRequest(
+  reopenRequestId: string,
+  payload: { revision: number; decision: "approved" | "rejected"; reason: string }
+): Promise<unknown> {
+  return authJson(
+    `/api/v1/ops/reopen-requests/${encodeURIComponent(reopenRequestId)}/decision`,
+    "POST",
+    payload
+  );
 }
