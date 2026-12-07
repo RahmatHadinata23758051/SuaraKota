@@ -1,8 +1,15 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { useState, type ChangeEvent, type FormEvent } from "react";
 import { IncidentMap } from "../components/IncidentMap";
 import { StatusBadge } from "../components/StatusBadge";
-import { ApiRequestError, getPublicIncidentDetail } from "../lib/api";
+import {
+  ApiRequestError,
+  createReopenRequest,
+  getActorContext,
+  getPublicIncidentDetail,
+  uploadStagedMedia,
+} from "../lib/api";
 
 export function IncidentDetailPage() {
   const { publicRef } = useParams({ strict: false }) as { publicRef: string };
@@ -13,6 +20,57 @@ export function IncidentDetailPage() {
     enabled: Boolean(publicRef),
     retry: false,
   });
+
+  const actorQuery = useQuery({
+    queryKey: ["me-context"],
+    queryFn: getActorContext,
+    retry: false,
+  });
+
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopenMediaIds, setReopenMediaIds] = useState<string[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [reopenErr, setReopenErr] = useState<string | null>(null);
+  const [reopenDone, setReopenDone] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  async function handleReopenFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setReopenErr(null);
+    setUploading(true);
+    try {
+      const staged = await uploadStagedMedia(file);
+      setReopenMediaIds((prev) => [...prev.slice(0, 2), staged.media_id]);
+    } catch (err) {
+      setReopenErr(err instanceof Error ? err.message : "Gagal mengunggah foto kondisi terbaru.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function handleReopenSubmit(e: FormEvent) {
+    e.preventDefault();
+    setReopenErr(null);
+    if (reopenMediaIds.length === 0) {
+      setReopenErr("Unggah minimal 1 foto terbaru untuk mengajukan peninjauan ulang.");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await createReopenRequest(
+        publicRef,
+        { reason: reopenReason.trim(), media_ids: reopenMediaIds },
+        crypto.randomUUID()
+      );
+      setReopenDone(true);
+    } catch (err) {
+      setReopenErr(err instanceof Error ? err.message : "Gagal mengajukan peninjauan ulang.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
 
   if (detailQuery.isLoading) {
     return (
@@ -41,6 +99,9 @@ export function IncidentDetailPage() {
 
   const item = detailQuery.data;
   if (!item) return null;
+
+  const isVerifiedCitizen =
+    actorQuery.isSuccess && actorQuery.data.role === "citizen" && actorQuery.data.email_verified;
 
   return (
     <div className="space-y-6">
@@ -142,6 +203,75 @@ export function IncidentDetailPage() {
           </div>
         )}
       </section>
+
+      {item.status === "resolved" && (
+        <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
+          <h2 className="text-base font-semibold">Ajukan Peninjauan Ulang (Reopen)</h2>
+          <p className="text-xs text-[var(--sk-ink-muted)]">
+            Jika masalah kembali muncul setelah dinyatakan Selesai, warga terverifikasi dapat
+            mengajukan peninjauan ulang dengan foto terbaru. Pengajuan reopen tidak mengubah status
+            Selesai sampai ditinjau operator.
+          </p>
+
+          {!isVerifiedCitizen ? (
+            <p className="text-sm text-[var(--sk-ink-muted)]">
+              <Link to="/masuk" className="font-semibold text-[var(--sk-primary)] underline">
+                Masuk dengan akun warga terverifikasi
+              </Link>{" "}
+              untuk mengajukan peninjauan ulang.
+            </p>
+          ) : reopenDone ? (
+            <div role="status" className="rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900">
+              Permintaan peninjauan ulang terkirim dan berstatus menunggu review operator. Status
+              insiden tetap Selesai hingga operator menyetujui.
+            </div>
+          ) : (
+            <form onSubmit={handleReopenSubmit} className="space-y-3">
+              <div>
+                <label htmlFor="reopen-photo" className="block text-sm font-medium">
+                  Foto Kondisi Terbaru (minimal 1 foto)
+                </label>
+                <input
+                  id="reopen-photo"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  onChange={handleReopenFile}
+                  disabled={uploading || reopenMediaIds.length >= 3}
+                  className="mt-1 block w-full text-sm"
+                />
+                {reopenMediaIds.length > 0 && (
+                  <p className="mt-1 text-xs text-green-900">
+                    {reopenMediaIds.length} foto siap dilampirkan.
+                  </p>
+                )}
+              </div>
+              <div>
+                <label htmlFor="reopen-reason" className="block text-sm font-medium">
+                  Alasan Peninjauan Ulang
+                </label>
+                <textarea
+                  id="reopen-reason"
+                  required
+                  rows={2}
+                  maxLength={1000}
+                  value={reopenReason}
+                  onChange={(e) => setReopenReason(e.target.value)}
+                  className="sk-input mt-1"
+                  placeholder="Jelaskan kondisi terkini di lokasi."
+                />
+              </div>
+              {reopenErr && (
+                <p role="alert" className="text-xs text-red-800">
+                  {reopenErr}
+                </p>
+              )}
+              <button type="submit" disabled={submitting || uploading} className="sk-btn-secondary">
+                {submitting ? "Mengirim…" : "Kirim Pengajuan Reopen"}
+              </button>
+            </form>
+          )}
+        </section>
+      )}
     </div>
   );
 }
