@@ -1,4 +1,4 @@
-"""SuaraKota M0 Python FastAPI + ONNX Runtime CPU internal inference service."""
+"""SuaraKota Python FastAPI + ONNX Runtime CPU internal inference service (M0 + M4 AI Road)."""
 
 from __future__ import annotations
 
@@ -19,6 +19,14 @@ import onnxruntime as ort
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
+from app.registry import ModelRegistry, ModelSpec
+from app.vsi import (
+    assess_image_quality_and_roi,
+    compute_road_vsi,
+    extract_mask_objects,
+    laplacian_sharpness,
+)
+
 ROOT_DIR = Path(__file__).resolve().parents[3]
 load_dotenv(ROOT_DIR / "infra" / ".env")
 
@@ -33,24 +41,21 @@ MODEL_PATH = Path(__file__).resolve().parents[1] / "fixtures" / "synthetic_poc_v
 KEY_PATTERN = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9/_\-.]{2,200}$")
 SUPPORTED_CATEGORIES = {"road_damage", "waste"}
 
-app = FastAPI(title="SuaraKota AI Inference (M0 PoC)", version="0.1.0")
-_session: ort.InferenceSession | None = None
+app = FastAPI(title="SuaraKota AI Inference (M4 Road)", version="0.4.0")
+_registry: ModelRegistry | None = None
+
+
+def get_registry() -> ModelRegistry:
+    global _registry
+    if _registry is None:
+        _registry = ModelRegistry()
+    return _registry
 
 
 def get_ort_session() -> ort.InferenceSession:
-    global _session
-    if _session is None:
-        if not MODEL_PATH.exists():
-            raise RuntimeError(f"ONNX fixture missing at {MODEL_PATH}")
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 2
-        opts.inter_op_num_threads = 1
-        _session = ort.InferenceSession(
-            str(MODEL_PATH),
-            sess_options=opts,
-            providers=["CPUExecutionProvider"],
-        )
-    return _session
+    """Backwards-compatible readiness helper for M0 fixture."""
+    spec = get_registry().resolve("road_damage", "synthetic-poc-1")
+    return spec.get_session()
 
 
 def get_s3_client():
@@ -87,33 +92,7 @@ def validate_s3_key(s3_key: str) -> None:
         raise HTTPException(status_code=422, detail="Invalid or disallowed media key (SSRF guard)")
 
 
-def laplacian_sharpness(gray: np.ndarray) -> float:
-    center = gray[1:-1, 1:-1]
-    lap = (
-        gray[:-2, 1:-1]
-        + gray[2:, 1:-1]
-        + gray[1:-1, :-2]
-        + gray[1:-1, 2:]
-        - 4.0 * center
-    )
-    return float(np.var(lap))
-
-
-def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> dict[str, Any]:
-    if category not in SUPPORTED_CATEGORIES:
-        return {
-            "schema_version": "1.0",
-            "category": category,
-            "model_version": model_version,
-            "status": "not_applicable",
-            "image": None,
-            "objects": [],
-            "features": None,
-            "visual_score": None,
-            "quality_flags": ["manual_only_category"],
-            "explanation": "Kategori ini menggunakan penilaian manual operator.",
-        }
-
+def _run_m0_synthetic_poc(raw_bytes: bytes, category: str, spec: ModelSpec) -> dict[str, Any]:
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             rgb = ImageOps.exif_transpose(img).convert("RGB")
@@ -122,7 +101,7 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
                 return {
                     "schema_version": "1.0",
                     "category": category,
-                    "model_version": model_version,
+                    "model_version": spec.model_version,
                     "status": "unable_to_assess",
                     "image": {"width": width, "height": height},
                     "objects": [],
@@ -137,7 +116,7 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
                 return {
                     "schema_version": "1.0",
                     "category": category,
-                    "model_version": model_version,
+                    "model_version": spec.model_version,
                     "status": "unable_to_assess",
                     "image": {"width": width, "height": height},
                     "objects": [],
@@ -146,7 +125,6 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
                     "quality_flags": ["blurry_or_low_detail"],
                     "explanation": f"Foto terlalu buram atau minim detail (sharpness={sharpness:.2f}).",
                 }
-
             resized = rgb.resize((64, 64), Image.Resampling.BILINEAR)
             arr = np.asarray(resized, dtype=np.float32) / 255.0
             nchw = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
@@ -154,7 +132,7 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
         return {
             "schema_version": "1.0",
             "category": category,
-            "model_version": model_version,
+            "model_version": spec.model_version,
             "status": "unable_to_assess",
             "image": None,
             "objects": [],
@@ -164,13 +142,12 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
             "explanation": f"Gambar tidak dapat didekode: {type(exc).__name__}",
         }
 
-    sess = get_ort_session()
-    logits = sess.run(["logits"], {"input": nchw})[0][0]
+    sess = spec.get_session()
+    logits = sess.run([spec.output_name], {spec.input_name: nchw})[0][0]
     exp_logits = np.exp(logits - np.max(logits))
     probs = exp_logits / np.sum(exp_logits)
     confidence = float(probs[0])
 
-    # M0 synthetic fixture deterministic output (advisory only)
     roi_pixels = int(width * height * 0.65)
     damage_pixels = int(roi_pixels * min(0.25, max(0.05, confidence * 0.2)))
     vsi = round(min(100.0, max(0.0, 20.0 + confidence * 60.0)), 2)
@@ -179,7 +156,9 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
     return {
         "schema_version": "1.0",
         "category": category,
-        "model_version": model_version,
+        "model_version": spec.model_version,
+        "scoring_version": spec.scoring_version,
+        "license_status": spec.license_status,
         "status": "succeeded",
         "image": {"width": width, "height": height},
         "objects": [
@@ -198,9 +177,177 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
             "sharpness": round(sharpness, 2),
         },
         "visual_score": vsi,
+        "vsi_components": None,
         "quality_flags": [],
         "explanation": "Hasil inferensi fixture sintetis M0 (advisory; keputusan tetap di operator).",
     }
+
+
+def _run_road_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> dict[str, Any]:
+    mod_h, mod_w = spec.input_size
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb = ImageOps.exif_transpose(img).convert("RGB")
+            orig_w, orig_h = rgb.size
+    except Exception as exc:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": None,
+            "objects": [],
+            "features": None,
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["invalid_image"],
+            "explanation": f"Gambar tidak dapat didekode: {type(exc).__name__}",
+        }
+
+    qa = assess_image_quality_and_roi(rgb, model_h=mod_h, model_w=mod_w, min_dim=128)
+    if not qa.passed:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": {"width": orig_w, "height": orig_h},
+            "objects": [],
+            "features": {
+                "roi_pixels": qa.roi_pixels_orig,
+                "roi_method": "heuristic_road_band_v1",
+                "road_roi_ratio": qa.road_roi_ratio,
+                "sharpness": round(qa.sharpness, 2),
+                "mean_luma": round(qa.mean_luma, 2),
+            },
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": qa.flags,
+            "explanation": qa.explanation or "Kualitas gambar tidak memenuhi syarat penilaian AI.",
+        }
+
+    resized = rgb.resize((mod_w, mod_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    if spec.mean and spec.std:
+        mean = np.asarray(spec.mean, dtype=np.float32).reshape(1, 1, 3)
+        std = np.asarray(spec.std, dtype=np.float32).reshape(1, 1, 3)
+        arr = (arr - mean) / std
+    nchw = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
+
+    sess = spec.get_session()
+    logits_chw = sess.run([spec.output_name], {spec.input_name: nchw})[0][0]
+
+    objects, union_orig, largest_orig = extract_mask_objects(
+        logits_chw=logits_chw,
+        roi_mask=qa.roi_mask_model,
+        labels=spec.labels,
+        orig_w=orig_w,
+        orig_h=orig_h,
+        conf_threshold=spec.confidence_threshold,
+        min_component_pixels=spec.min_component_pixels,
+    )
+
+    if not objects or union_orig <= 0:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": {"width": orig_w, "height": orig_h},
+            "objects": [],
+            "features": {
+                "roi_pixels": qa.roi_pixels_orig,
+                "roi_method": "heuristic_road_band_v1",
+                "road_roi_ratio": qa.road_roi_ratio,
+                "damage_union_pixels": 0,
+                "largest_damage_pixels": 0,
+                "object_count": 0,
+                "sharpness": qa.sharpness,
+                "mean_luma": qa.mean_luma,
+            },
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["no_reliable_detections"],
+            "explanation": "Tidak ada kerusakan jalan terdeteksi meyakinkan; bukan bukti kondisi utuh, perlu tinjauan manual operator.",
+        }
+
+    vsi, components = compute_road_vsi(
+        roi_pixels=qa.roi_pixels_orig,
+        damage_union_pixels=union_orig,
+        largest_damage_pixels=largest_orig,
+        objects=objects,
+    )
+    dominant = max(objects, key=lambda o: float(o["area_pixels"]))
+    return {
+        "schema_version": "1.0",
+        "category": category,
+        "model_version": spec.model_version,
+        "scoring_version": spec.scoring_version,
+        "license_status": spec.license_status,
+        "status": "succeeded",
+        "image": {"width": orig_w, "height": orig_h},
+        "objects": objects,
+        "features": {
+            "roi_pixels": qa.roi_pixels_orig,
+            "roi_method": "heuristic_road_band_v1",
+            "road_roi_ratio": qa.road_roi_ratio,
+            "damage_union_pixels": union_orig,
+            "largest_damage_pixels": largest_orig,
+            "object_count": len(objects),
+            "sharpness": qa.sharpness,
+            "mean_luma": qa.mean_luma,
+        },
+        "visual_score": vsi,
+        "vsi_components": components,
+        "quality_flags": [],
+        "explanation": (
+            f"Terdeteksi {len(objects)} area indikatif kerusakan jalan (dominan: {dominant['class']}, "
+            f"VSI {vsi}/100 - indikatif, keputusan akhir di operator)."
+        ),
+    }
+
+
+def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> dict[str, Any]:
+    if category not in SUPPORTED_CATEGORIES:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": model_version,
+            "status": "not_applicable",
+            "image": None,
+            "objects": [],
+            "features": None,
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["manual_only_category"],
+            "explanation": "Kategori ini menggunakan penilaian manual operator.",
+        }
+
+    if category == "waste" and model_version != "synthetic-poc-1":
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": model_version,
+            "status": "not_applicable",
+            "image": None,
+            "objects": [],
+            "features": None,
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["model_scheduled_for_m5"],
+            "explanation": "Model kategori sampah dijadwalkan di M5; silakan tinjau manual.",
+        }
+
+    spec = get_registry().resolve(category, model_version)
+    if spec.kind == "m0_synthetic_poc":
+        return _run_m0_synthetic_poc(raw_bytes, category, spec)
+    return _run_road_segmentation(raw_bytes, category, spec)
 
 
 @app.get("/health/live")
@@ -209,9 +356,17 @@ def health_live() -> dict[str, str]:
 
 
 @app.get("/health/ready")
-def health_ready() -> dict[str, str]:
+def health_ready() -> dict[str, Any]:
     get_ort_session()
-    return {"status": "ready"}
+    return {"status": "ready", "registered_models": len(get_registry().list_specs())}
+
+
+@app.get("/internal/models")
+def internal_models(
+    x_internal_service_token: str | None = Header(default=None),
+) -> dict[str, Any]:
+    verify_internal_token(x_internal_service_token)
+    return {"models": get_registry().list_specs()}
 
 
 @app.post("/internal/inference")
@@ -222,8 +377,16 @@ def internal_inference(
     verify_internal_token(x_internal_service_token)
     validate_s3_key(req.s3_key)
 
-    if req.model_version != "synthetic-poc-1":
-        raise HTTPException(status_code=422, detail="Unapproved model version")
+    if req.category in SUPPORTED_CATEGORIES and not (req.category == "waste" and req.model_version != "synthetic-poc-1"):
+        try:
+            spec = get_registry().resolve(req.category, req.model_version)
+            spec.get_session()
+        except LookupError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     s3 = get_s3_client()
     try:
