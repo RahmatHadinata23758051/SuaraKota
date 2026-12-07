@@ -1,0 +1,78 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  html {
+    font-family: var(--sk-font-sans);
+    background-color: var(--sk-bg);
+    color: var(--sk-ink);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 3px solid var(--sk-focus);
+    outline-offset: 2px;
+  }
+}
+
+.sk-btn-primary {
+  min-height: var(--sk-touch-min);
+  background-color: var(--sk-primary);
+  color: var(--sk-primary-ink);
+  border-radius: var(--sk-radius);
+  padding: 0.625rem 1rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.sk-btn-primary:hover:not(:disabled) {
+  background-color: var(--sk-primary-hover);
+}
+
+.sk-btn-primary:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.sk-btn-secondary {
+  min-height: var(--sk-touch-min);
+  background-color: var(--sk-surface);
+  color: var(--sk-ink);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius);
+  padding: 0.625rem 1rem;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+.sk-input {
+  min-height: var(--sk-touch-min);
+  width: 100%;
+  background-color: var(--sk-surface);
+  color: var(--sk-ink);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius);
+  padding: 0.5rem 0.75rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
