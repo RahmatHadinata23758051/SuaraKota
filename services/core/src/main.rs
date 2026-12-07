@@ -1,3 +1,4 @@
+mod citizen_handlers;
 mod foundation_handlers;
 mod handlers;
 
@@ -23,7 +24,13 @@ fn api_routes(route: &mut Router) {
             foundation_handlers::list_public_incidents,
         );
         route.get("/public/incidents/nearby", handlers::nearby_incidents);
+        route.get(
+            "/public/incidents/{public_ref}",
+            foundation_handlers::get_public_incident_detail,
+        );
         route.get("/me/context", foundation_handlers::me_context);
+        route.get("/me/reports", citizen_handlers::list_my_reports);
+        route.get("/me/reports/{id}", citizen_handlers::get_my_report_detail);
         route.post("/media/staged", handlers::stage_media);
         route.get("/media/{id}", handlers::get_media);
         route.post("/reports", handlers::create_report);
