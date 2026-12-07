@@ -51,6 +51,9 @@ export function OpsIncidentPage() {
   const [proofIds, setProofIds] = useState<string[]>([]);
   const [resolveSummary, setResolveSummary] = useState("");
   const [overrideScore, setOverrideScore] = useState("80");
+  const [overrideRisk, setOverrideRisk] = useState<"" | "low" | "moderate" | "high" | "critical">(
+    ""
+  );
   const [overrideCrit, setOverrideCrit] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const [releaseReason, setReleaseReason] = useState("");
@@ -185,6 +188,53 @@ export function OpsIncidentPage() {
         </dl>
       </section>
 
+      {inc.priority_breakdown && (
+        <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">
+              Rincian Prioritas Independen ({inc.priority_breakdown.scoring_version})
+            </h2>
+            <span className="text-xs font-semibold text-[var(--sk-primary)]">
+              {inc.priority_breakdown.incomplete
+                ? `Belum lengkap — triase manual (kurang: ${inc.priority_breakdown.missing_components.join(", ")})`
+                : `P: ${inc.priority_breakdown.priority?.toFixed(2)} (${inc.priority_breakdown.level})`}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-3 rounded bg-[var(--sk-surface-muted)] p-3 text-xs sm:grid-cols-4 font-mono">
+            <div>
+              <span className="block text-[var(--sk-ink-muted)]">S (VSI Maks Siklus)</span>
+              <strong>
+                {inc.priority_breakdown.s_visual === null
+                  ? "Belum ada"
+                  : inc.priority_breakdown.s_visual.toFixed(2)}
+              </strong>
+            </div>
+            <div>
+              <span className="block text-[var(--sk-ink-muted)]">
+                C ({inc.priority_breakdown.distinct_accepted_citizens} akun unik)
+              </span>
+              <strong>{inc.priority_breakdown.c_confirmation.toFixed(2)}</strong>
+            </div>
+            <div>
+              <span className="block text-[var(--sk-ink-muted)]">
+                R (Risiko: {inc.priority_breakdown.risk_level ?? "belum diisi"})
+              </span>
+              <strong>
+                {inc.priority_breakdown.r_risk === null
+                  ? "Belum diisi"
+                  : inc.priority_breakdown.r_risk.toFixed(0)}
+              </strong>
+            </div>
+            <div>
+              <span className="block text-[var(--sk-ink-muted)]">
+                W ({inc.priority_breakdown.elapsed_open_days.toFixed(1)} hari)
+              </span>
+              <strong>{inc.priority_breakdown.w_aging.toFixed(2)}</strong>
+            </div>
+          </div>
+        </section>
+      )}
+
       <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold">Analisis AI (Indikatif / Advisory)</h2>
@@ -228,8 +278,9 @@ export function OpsIncidentPage() {
                     <div className="flex flex-wrap gap-3 rounded bg-[var(--sk-surface-muted)] px-2.5 py-1.5 font-mono">
                       <span>A (luas ROI): {comp.A ?? "-"}</span>
                       <span>T (kelas): {comp.T ?? "-"}</span>
-                      <span>N (jumlah): {comp.N ?? "-"}</span>
-                      <span>M (terbesar): {comp.M ?? "-"}</span>
+                      {comp.N !== undefined && <span>N (jumlah): {comp.N}</span>}
+                      {comp.M !== undefined && <span>M (terbesar): {comp.M}</span>}
+                      {comp.D !== undefined && <span>D (sebaran grid): {comp.D}</span>}
                     </div>
                   )}
                   {(a.objects ?? []).length > 0 && (
@@ -571,10 +622,11 @@ export function OpsIncidentPage() {
             <form
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
-                void runAction("Override prioritas tersimpan.", () =>
+                void runAction("Prioritas dan rubrik risiko tersimpan.", () =>
                   setPriorityOverride(inc.id, {
                     revision: inc.revision,
                     score: overrideScore.trim() ? Number(overrideScore) : null,
+                    risk: overrideRisk || null,
                     critical_flag: overrideCrit,
                     reason: overrideReason.trim(),
                   })
@@ -582,7 +634,23 @@ export function OpsIncidentPage() {
               }}
               className="space-y-2 rounded border border-[var(--sk-border)] p-4"
             >
-              <h3 className="text-sm font-semibold">Override Prioritas Manual</h3>
+              <h3 className="text-sm font-semibold">Rubrik Risiko & Override Prioritas</h3>
+              <select
+                aria-label="Rubrik Risiko Lapangan"
+                value={overrideRisk}
+                onChange={(e) =>
+                  setOverrideRisk(
+                    e.target.value as "" | "low" | "moderate" | "high" | "critical"
+                  )
+                }
+                className="sk-input text-sm"
+              >
+                <option value="">-- Risiko Lapangan (R) opsional --</option>
+                <option value="low">Low (R=25)</option>
+                <option value="moderate">Moderate (R=60)</option>
+                <option value="high">High (R=85)</option>
+                <option value="critical">Critical (R=100)</option>
+              </select>
               <div className="flex gap-2">
                 <input
                   type="number"
@@ -591,6 +659,7 @@ export function OpsIncidentPage() {
                   step="any"
                   value={overrideScore}
                   onChange={(e) => setOverrideScore(e.target.value)}
+                  placeholder="Skor override (kosong = hitung S/C/R/W)"
                   className="sk-input text-sm"
                 />
                 <label className="flex items-center gap-1 text-xs">

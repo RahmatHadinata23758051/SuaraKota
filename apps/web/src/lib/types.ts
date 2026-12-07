@@ -237,9 +237,12 @@ export interface OpsAssessment {
     roi_pixels?: number;
     roi_method?: string;
     road_roi_ratio?: number;
+    ground_roi_ratio?: number;
     damage_union_pixels?: number;
     largest_damage_pixels?: number;
     object_count?: number;
+    occupied_grid_cells?: number;
+    active_roi_grid_cells?: number;
     sharpness?: number;
     scoring_version?: string;
     vsi_components?: {
@@ -248,6 +251,9 @@ export interface OpsAssessment {
       T?: number;
       N?: number;
       M?: number;
+      D?: number;
+      occupied_cells?: number;
+      active_roi_cells?: number;
       level?: string;
     };
   } | null;
@@ -261,6 +267,21 @@ export interface OpsAssessment {
   quality_flags: string[] | null;
   explanation: string;
   created_at: string;
+}
+
+export interface PriorityBreakdown {
+  scoring_version: string;
+  s_visual: number | null;
+  c_confirmation: number;
+  r_risk: number | null;
+  w_aging: number;
+  priority: number | null;
+  level: string | null;
+  distinct_accepted_citizens: number;
+  elapsed_open_days: number;
+  risk_level: string | null;
+  incomplete: boolean;
+  missing_components: string[];
 }
 
 export interface OpsIncidentDetail {
@@ -279,6 +300,7 @@ export interface OpsIncidentDetail {
   effective_priority: number | null;
   manual_override_active: boolean;
   critical_flag: boolean;
+  priority_breakdown?: PriorityBreakdown | null;
   published_at: string | null;
   verified_at: string | null;
   resolved_at: string | null;

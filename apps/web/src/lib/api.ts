@@ -369,7 +369,13 @@ export async function resolveIncident(
 
 export async function setPriorityOverride(
   incidentId: string,
-  payload: { revision: number; score: number | null; critical_flag: boolean; reason: string }
+  payload: {
+    revision: number;
+    score: number | null;
+    risk?: "low" | "moderate" | "high" | "critical" | null;
+    critical_flag: boolean;
+    reason: string;
+  }
 ): Promise<unknown> {
   return authJson(
     `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/priority-override`,

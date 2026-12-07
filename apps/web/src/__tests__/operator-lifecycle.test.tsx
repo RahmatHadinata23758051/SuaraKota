@@ -158,6 +158,20 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
               effective_priority: 62.5,
               manual_override_active: false,
               critical_flag: false,
+              priority_breakdown: {
+                scoring_version: "priority_v1",
+                s_visual: 62.5,
+                c_confirmation: 17.64,
+                r_risk: null,
+                w_aging: 7.14,
+                priority: null,
+                level: null,
+                distinct_accepted_citizens: 1,
+                elapsed_open_days: 1.0,
+                risk_level: null,
+                incomplete: true,
+                missing_components: ["R"],
+              },
               published_at: null,
               verified_at: null,
               resolved_at: null,
@@ -191,6 +205,22 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
                 {
                   id: "asm-2",
                   report_id: "rep-2",
+                  model_version: "waste-dwsd-v1",
+                  status: "succeeded",
+                  visual_score: 62.0,
+                  features: {
+                    roi_pixels: 400000,
+                    scoring_version: "vsi_waste_v1",
+                    vsi_components: { A: 70, T: 50, D: 60, level: "moderate" },
+                  },
+                  objects: [{ class: "waste_pile", confidence: 0.88 }],
+                  quality_flags: [],
+                  explanation: "Terdeteksi tumpukan sampah indikatif.",
+                  created_at: "2026-12-07T00:05:45Z",
+                },
+                {
+                  id: "asm-3",
+                  report_id: "rep-3",
                   model_version: "road-pdd2026-v1",
                   status: "unable_to_assess",
                   visual_score: null,
@@ -214,8 +244,11 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
     renderWithQuery(<OpsIncidentPage />);
     await waitFor(() => {
       expect(screen.getByText(/Aksi Siklus Penanganan/i)).toBeInTheDocument();
+      expect(screen.getByText(/Rincian Prioritas Independen \(priority_v1\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/Belum lengkap — triase manual \(kurang: R\)/i)).toBeInTheDocument();
       expect(screen.getByText(/Analisis AI \(Indikatif \/ Advisory\)/i)).toBeInTheDocument();
       expect(screen.getByText(/VSI: 62.5 \/ 100 \(Sedang\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/D \(sebaran grid\): 60/i)).toBeInTheDocument();
       expect(screen.getByText(/VSI: Tidak dapat dinilai \(tinjau manual\)/i)).toBeInTheDocument();
       expect(screen.getByText(/blurry_or_low_detail/i)).toBeInTheDocument();
       expect(
