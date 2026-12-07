@@ -1,8 +1,12 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell";
 import { HomePage } from "./routes/HomePage";
+import { IncidentDetailPage } from "./routes/IncidentDetailPage";
 import { LoginPage } from "./routes/LoginPage";
+import { MyReportDetailPage } from "./routes/MyReportDetailPage";
+import { MyReportsPage } from "./routes/MyReportsPage";
 import { RegisterPage } from "./routes/RegisterPage";
+import { ReportCreatePage } from "./routes/ReportCreatePage";
 import { StaffGatePage } from "./routes/StaffGatePage";
 
 const rootRoute = createRootRoute({
@@ -17,6 +21,30 @@ const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
   component: HomePage,
+});
+
+const incidentDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/insiden/$publicRef",
+  component: IncidentDetailPage,
+});
+
+const reportCreateRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/lapor",
+  component: ReportCreatePage,
+});
+
+const myReportsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/laporan-saya",
+  component: MyReportsPage,
+});
+
+const myReportDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/laporan-saya/$reportId",
+  component: MyReportDetailPage,
 });
 
 const loginRoute = createRoute({
@@ -37,7 +65,16 @@ const internalRoute = createRoute({
   component: StaffGatePage,
 });
 
-const routeTree = rootRoute.addChildren([indexRoute, loginRoute, registerRoute, internalRoute]);
+const routeTree = rootRoute.addChildren([
+  indexRoute,
+  incidentDetailRoute,
+  reportCreateRoute,
+  myReportsRoute,
+  myReportDetailRoute,
+  loginRoute,
+  registerRoute,
+  internalRoute,
+]);
 
 export const router = createRouter({ routeTree });
 
