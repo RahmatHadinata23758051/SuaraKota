@@ -108,10 +108,11 @@ class ModelRegistry:
             license_status="commercial_approved",
         )
 
-        # 2. M4 synthetic road segmentation fixture (auto-discovered when generated)
-        seg_meta_path = FIXTURES_DIR / "road_seg_fixture_meta.json"
-        if seg_meta_path.exists():
-            self._register_from_metadata(seg_meta_path)
+        # 2. M4/M5 synthetic segmentation fixtures (auto-discovered when generated)
+        for fixture_meta in ("road_seg_fixture_meta.json", "waste_seg_fixture_meta.json"):
+            fixture_meta_path = FIXTURES_DIR / fixture_meta
+            if fixture_meta_path.exists():
+                self._register_from_metadata(fixture_meta_path)
 
         # 3. Real downloaded models under services/ai/models/<category>/<version>/metadata.json
         if self.models_dir.is_dir():

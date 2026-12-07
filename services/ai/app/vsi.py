@@ -25,6 +25,16 @@ A_REF_DEFAULT = 0.25
 M_REF_DEFAULT = 0.15
 N_REF_DEFAULT = 10.0
 
+WASTE_CLASS_WEIGHTS: dict[str, float] = {
+    "waste_pile": 50.0,
+    "plastic": 45.0,
+    "organic": 50.0,
+    "mixed_litter": 45.0,
+    "bulky_waste": 65.0,
+}
+
+WASTE_A_REF_DEFAULT = 0.30
+
 
 @dataclass
 class QualityAssessment:
@@ -200,6 +210,28 @@ def extract_mask_objects(
     min_component_pixels: int = 12,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Convert raw CHW logits into ROI-intersected damage objects + union/largest pixel counts."""
+    objects, union_orig, largest_orig, _ = extract_mask_objects_with_union(
+        logits_chw=logits_chw,
+        roi_mask=roi_mask,
+        labels=labels,
+        orig_w=orig_w,
+        orig_h=orig_h,
+        conf_threshold=conf_threshold,
+        min_component_pixels=min_component_pixels,
+    )
+    return objects, union_orig, largest_orig
+
+
+def extract_mask_objects_with_union(
+    logits_chw: np.ndarray,
+    roi_mask: np.ndarray,
+    labels: list[str],
+    orig_w: int,
+    orig_h: int,
+    conf_threshold: float = 0.45,
+    min_component_pixels: int = 12,
+) -> tuple[list[dict[str, Any]], int, int, np.ndarray]:
+    """Convert raw CHW logits into ROI-intersected objects, pixel areas, and model-scale union mask."""
     shifted = logits_chw - np.max(logits_chw, axis=0, keepdims=True)
     exp_l = np.exp(shifted)
     probs = exp_l / np.sum(exp_l, axis=0, keepdims=True)
@@ -251,7 +283,168 @@ def extract_mask_objects(
             )
 
     union_orig = int(round(float(union_pixels_model.sum()) * area_scale))
-    return objects, union_orig, largest_orig
+    return objects, union_orig, largest_orig, union_pixels_model
+
+
+def assess_waste_ground_quality_and_roi(
+    rgb: Image.Image,
+    model_h: int,
+    model_w: int,
+    min_dim: int = 128,
+) -> QualityAssessment:
+    """Check quality gates and build lower-75% visible ground ROI for waste piles."""
+    orig_w, orig_h = rgb.size
+    empty_mask = np.zeros((model_h, model_w), dtype=bool)
+    if orig_w < min_dim or orig_h < min_dim:
+        return QualityAssessment(
+            passed=False,
+            flags=["resolution_too_low"],
+            explanation=f"Resolusi foto terlalu rendah ({orig_w}x{orig_h}, minimal {min_dim}px).",
+            sharpness=0.0,
+            mean_luma=0.0,
+            road_roi_ratio=0.0,
+            roi_mask_model=empty_mask,
+            roi_pixels_orig=0,
+        )
+
+    gray = np.asarray(rgb.convert("L"), dtype=np.float32)
+    mean_luma = float(np.mean(gray))
+    sharpness = laplacian_sharpness(gray)
+    if mean_luma < 25.0:
+        return QualityAssessment(
+            passed=False,
+            flags=["too_dark_underexposed"],
+            explanation=f"Foto terlalu gelap (luma={mean_luma:.1f}); silakan tinjau manual.",
+            sharpness=sharpness,
+            mean_luma=mean_luma,
+            road_roi_ratio=0.0,
+            roi_mask_model=empty_mask,
+            roi_pixels_orig=0,
+        )
+    if mean_luma > 235.0:
+        return QualityAssessment(
+            passed=False,
+            flags=["overexposed_glare"],
+            explanation=f"Foto terlalu terang/silau (luma={mean_luma:.1f}); silakan tinjau manual.",
+            sharpness=sharpness,
+            mean_luma=mean_luma,
+            road_roi_ratio=0.0,
+            roi_mask_model=empty_mask,
+            roi_pixels_orig=0,
+        )
+    if sharpness < 15.0:
+        return QualityAssessment(
+            passed=False,
+            flags=["blurry_or_low_detail"],
+            explanation=f"Foto terlalu buram atau minim detail (sharpness={sharpness:.2f}).",
+            sharpness=sharpness,
+            mean_luma=mean_luma,
+            road_roi_ratio=0.0,
+            roi_mask_model=empty_mask,
+            roi_pixels_orig=0,
+        )
+
+    # Lower 75% ground surface band excluding saturated sky/blown highlights
+    resized = np.asarray(rgb.resize((model_w, model_h), Image.Resampling.BILINEAR), dtype=np.float32)
+    band_start = int(model_h * 0.25)
+    roi_mask_model = np.zeros((model_h, model_w), dtype=bool)
+    roi_mask_model[band_start:, :] = True
+    band_area = max(1, int(roi_mask_model.sum()))
+    luma_m = 0.299 * resized[:, :, 0] + 0.587 * resized[:, :, 1] + 0.114 * resized[:, :, 2]
+    # Exclude completely clipped black/white frames inside ground band
+    roi_mask_model &= (luma_m >= 8.0) & (luma_m <= 245.0)
+    roi_ratio = float(roi_mask_model.sum()) / float(band_area)
+    scale_area = float(orig_w * orig_h) / float(model_h * model_w)
+    roi_pixels_orig = int(round(float(roi_mask_model.sum()) * scale_area))
+
+    if roi_ratio < 0.20 or roi_pixels_orig <= 0:
+        return QualityAssessment(
+            passed=False,
+            flags=["missing_ground_roi"],
+            explanation="Area permukaan dasar (ROI) tidak terdeteksi memadai pada foto.",
+            sharpness=sharpness,
+            mean_luma=mean_luma,
+            road_roi_ratio=round(roi_ratio, 4),
+            roi_mask_model=roi_mask_model,
+            roi_pixels_orig=0,
+        )
+
+    return QualityAssessment(
+        passed=True,
+        flags=[],
+        explanation=None,
+        sharpness=round(sharpness, 2),
+        mean_luma=round(mean_luma, 2),
+        road_roi_ratio=round(roi_ratio, 4),
+        roi_mask_model=roi_mask_model,
+        roi_pixels_orig=roi_pixels_orig,
+    )
+
+
+def compute_grid_dispersion(
+    union_mask_model: np.ndarray,
+    roi_mask_model: np.ndarray,
+    grid_rows: int = 4,
+    grid_cols: int = 4,
+    cell_coverage_threshold: float = 0.05,
+) -> tuple[float, int, int]:
+    """Compute occupied ROI cell fraction D (0..100) across a fixed grid over ROI (docs/04 sec 6)."""
+    h, w = union_mask_model.shape
+    occupied = 0
+    active_roi_cells = 0
+    for r in range(grid_rows):
+        y0 = (r * h) // grid_rows
+        y1 = ((r + 1) * h) // grid_rows
+        for c in range(grid_cols):
+            x0 = (c * w) // grid_cols
+            x1 = ((c + 1) * w) // grid_cols
+            roi_cell = roi_mask_model[y0:y1, x0:x1]
+            roi_area = int(roi_cell.sum())
+            if roi_area <= 0:
+                continue
+            active_roi_cells += 1
+            waste_in_cell = int((union_mask_model[y0:y1, x0:x1] & roi_cell).sum())
+            if (float(waste_in_cell) / float(roi_area)) >= cell_coverage_threshold:
+                occupied += 1
+
+    if active_roi_cells == 0:
+        return 0.0, 0, 0
+    disp = min(100.0, max(0.0, 100.0 * float(occupied) / float(active_roi_cells)))
+    return round(disp, 2), occupied, active_roi_cells
+
+
+def compute_waste_vsi(
+    roi_pixels: int,
+    waste_union_pixels: int,
+    dispersion_d: float,
+    objects: list[dict[str, Any]],
+    a_ref: float = WASTE_A_REF_DEFAULT,
+) -> tuple[float | None, dict[str, Any] | None]:
+    """Deterministic VSI_waste = 0.50*A + 0.30*T + 0.20*D (docs/04 section 6 & ADR-M5-01)."""
+    if roi_pixels <= 0 or not objects:
+        return None, None
+
+    def clip100(val: float) -> float:
+        return min(100.0, max(0.0, val))
+
+    area_frac = float(waste_union_pixels) / float(roi_pixels)
+    comp_a = clip100(100.0 * area_frac / a_ref)
+    comp_t = clip100(
+        max(WASTE_CLASS_WEIGHTS.get(str(obj.get("class", "")).lower(), 50.0) for obj in objects)
+    )
+    comp_d = clip100(dispersion_d)
+
+    vsi = round(clip100(0.50 * comp_a + 0.30 * comp_t + 0.20 * comp_d), 2)
+    level = "low" if vsi < 40.0 else ("moderate" if vsi < 75.0 else "high")
+    components = {
+        "scoring_version": "vsi_waste_v1",
+        "A": round(comp_a, 2),
+        "T": round(comp_t, 2),
+        "D": round(comp_d, 2),
+        "level": level,
+        "refs": {"a_ref": a_ref, "grid": "4x4", "cell_cov_min": 0.05},
+    }
+    return vsi, components
 
 
 def compute_road_vsi(

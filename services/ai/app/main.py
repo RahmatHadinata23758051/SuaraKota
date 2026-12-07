@@ -22,8 +22,12 @@ from pydantic import BaseModel, Field
 from app.registry import ModelRegistry, ModelSpec
 from app.vsi import (
     assess_image_quality_and_roi,
+    assess_waste_ground_quality_and_roi,
+    compute_grid_dispersion,
     compute_road_vsi,
+    compute_waste_vsi,
     extract_mask_objects,
+    extract_mask_objects_with_union,
     laplacian_sharpness,
 )
 
@@ -313,6 +317,142 @@ def _run_road_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> 
     }
 
 
+def _run_waste_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> dict[str, Any]:
+    mod_h, mod_w = spec.input_size
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb = ImageOps.exif_transpose(img).convert("RGB")
+            orig_w, orig_h = rgb.size
+    except Exception as exc:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": None,
+            "objects": [],
+            "features": None,
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["invalid_image"],
+            "explanation": f"Gambar tidak dapat didekode: {type(exc).__name__}",
+        }
+
+    qa = assess_waste_ground_quality_and_roi(rgb, model_h=mod_h, model_w=mod_w, min_dim=128)
+    if not qa.passed:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": {"width": orig_w, "height": orig_h},
+            "objects": [],
+            "features": {
+                "roi_pixels": qa.roi_pixels_orig,
+                "roi_method": "heuristic_ground_band_v1",
+                "ground_roi_ratio": qa.road_roi_ratio,
+                "sharpness": round(qa.sharpness, 2),
+                "mean_luma": round(qa.mean_luma, 2),
+            },
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": qa.flags,
+            "explanation": qa.explanation or "Kualitas gambar tidak memenuhi syarat penilaian AI sampah.",
+        }
+
+    resized = rgb.resize((mod_w, mod_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    if spec.mean and spec.std:
+        mean = np.asarray(spec.mean, dtype=np.float32).reshape(1, 1, 3)
+        std = np.asarray(spec.std, dtype=np.float32).reshape(1, 1, 3)
+        arr = (arr - mean) / std
+    nchw = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
+
+    sess = spec.get_session()
+    logits_chw = sess.run([spec.output_name], {spec.input_name: nchw})[0][0]
+
+    objects, union_orig, largest_orig, union_mask_model = extract_mask_objects_with_union(
+        logits_chw=logits_chw,
+        roi_mask=qa.roi_mask_model,
+        labels=spec.labels,
+        orig_w=orig_w,
+        orig_h=orig_h,
+        conf_threshold=spec.confidence_threshold,
+        min_component_pixels=spec.min_component_pixels,
+    )
+
+    if not objects or union_orig <= 0:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": {"width": orig_w, "height": orig_h},
+            "objects": [],
+            "features": {
+                "roi_pixels": qa.roi_pixels_orig,
+                "roi_method": "heuristic_ground_band_v1",
+                "ground_roi_ratio": qa.road_roi_ratio,
+                "damage_union_pixels": 0,
+                "largest_damage_pixels": 0,
+                "object_count": 0,
+                "sharpness": qa.sharpness,
+                "mean_luma": qa.mean_luma,
+            },
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["no_reliable_detections"],
+            "explanation": "Tidak ada tumpukan sampah terdeteksi meyakinkan; perlu tinjauan manual operator.",
+        }
+
+    disp_d, occ_cells, total_cells = compute_grid_dispersion(union_mask_model, qa.roi_mask_model)
+    vsi, components = compute_waste_vsi(
+        roi_pixels=qa.roi_pixels_orig,
+        waste_union_pixels=union_orig,
+        dispersion_d=disp_d,
+        objects=objects,
+    )
+    if components is not None:
+        components["occupied_cells"] = occ_cells
+        components["active_roi_cells"] = total_cells
+
+    return {
+        "schema_version": "1.0",
+        "category": category,
+        "model_version": spec.model_version,
+        "scoring_version": spec.scoring_version,
+        "license_status": spec.license_status,
+        "status": "succeeded",
+        "image": {"width": orig_w, "height": orig_h},
+        "objects": objects,
+        "features": {
+            "roi_pixels": qa.roi_pixels_orig,
+            "roi_method": "heuristic_ground_band_v1",
+            "ground_roi_ratio": qa.road_roi_ratio,
+            "damage_union_pixels": union_orig,
+            "largest_damage_pixels": largest_orig,
+            "object_count": len(objects),
+            "occupied_grid_cells": occ_cells,
+            "active_roi_grid_cells": total_cells,
+            "sharpness": qa.sharpness,
+            "mean_luma": qa.mean_luma,
+        },
+        "visual_score": vsi,
+        "vsi_components": components,
+        "quality_flags": [],
+        "explanation": (
+            f"Terdeteksi {len(objects)} klaster indikatif tumpukan sampah "
+            f"(sebaran {occ_cells}/{total_cells} sel grid, VSI {vsi}/100 - indikatif, keputusan akhir di operator)."
+        ),
+    }
+
+
 def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> dict[str, Any]:
     if category not in SUPPORTED_CATEGORIES:
         return {
@@ -329,24 +469,11 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
             "explanation": "Kategori ini menggunakan penilaian manual operator.",
         }
 
-    if category == "waste" and model_version != "synthetic-poc-1":
-        return {
-            "schema_version": "1.0",
-            "category": category,
-            "model_version": model_version,
-            "status": "not_applicable",
-            "image": None,
-            "objects": [],
-            "features": None,
-            "visual_score": None,
-            "vsi_components": None,
-            "quality_flags": ["model_scheduled_for_m5"],
-            "explanation": "Model kategori sampah dijadwalkan di M5; silakan tinjau manual.",
-        }
-
     spec = get_registry().resolve(category, model_version)
     if spec.kind == "m0_synthetic_poc":
         return _run_m0_synthetic_poc(raw_bytes, category, spec)
+    if spec.kind == "waste_segmentation_onnx":
+        return _run_waste_segmentation(raw_bytes, category, spec)
     return _run_road_segmentation(raw_bytes, category, spec)
 
 
@@ -366,7 +493,9 @@ def internal_models(
     x_internal_service_token: str | None = Header(default=None),
 ) -> dict[str, Any]:
     verify_internal_token(x_internal_service_token)
-    return {"models": get_registry().list_specs()}
+    reg = get_registry()
+    reg.reload()
+    return {"models": reg.list_specs()}
 
 
 @app.post("/internal/inference")
@@ -377,7 +506,7 @@ def internal_inference(
     verify_internal_token(x_internal_service_token)
     validate_s3_key(req.s3_key)
 
-    if req.category in SUPPORTED_CATEGORIES and not (req.category == "waste" and req.model_version != "synthetic-poc-1"):
+    if req.category in SUPPORTED_CATEGORIES:
         try:
             spec = get_registry().resolve(req.category, req.model_version)
             spec.get_session()
