@@ -171,6 +171,36 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
               },
               reports: [],
               media: [],
+              assessments: [
+                {
+                  id: "asm-1",
+                  report_id: "rep-1",
+                  model_version: "road-pdd2026-v1",
+                  status: "succeeded",
+                  visual_score: 62.5,
+                  features: {
+                    roi_pixels: 480000,
+                    scoring_version: "vsi_road_v1",
+                    vsi_components: { A: 60, T: 90, N: 10, M: 66.67, level: "moderate" },
+                  },
+                  objects: [{ class: "pothole", confidence: 0.91 }],
+                  quality_flags: [],
+                  explanation: "Terdeteksi 1 area indikatif kerusakan jalan.",
+                  created_at: "2026-12-07T00:05:30Z",
+                },
+                {
+                  id: "asm-2",
+                  report_id: "rep-2",
+                  model_version: "road-pdd2026-v1",
+                  status: "unable_to_assess",
+                  visual_score: null,
+                  features: null,
+                  objects: [],
+                  quality_flags: ["blurry_or_low_detail"],
+                  explanation: "Foto terlalu buram untuk dinilai otomatis.",
+                  created_at: "2026-12-07T00:06:00Z",
+                },
+              ],
               reopen_requests: [],
               status_events: [],
               audit_events: [],
@@ -184,6 +214,10 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
     renderWithQuery(<OpsIncidentPage />);
     await waitFor(() => {
       expect(screen.getByText(/Aksi Siklus Penanganan/i)).toBeInTheDocument();
+      expect(screen.getByText(/Analisis AI \(Indikatif \/ Advisory\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/VSI: 62.5 \/ 100 \(Sedang\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/VSI: Tidak dapat dinilai \(tinjau manual\)/i)).toBeInTheDocument();
+      expect(screen.getByText(/blurry_or_low_detail/i)).toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: /Verifikasi & Publikasikan/i })
       ).toBeInTheDocument();

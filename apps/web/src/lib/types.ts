@@ -227,6 +227,42 @@ export interface OpsAssignmentSummary {
   critical_flag: boolean;
 }
 
+export interface OpsAssessment {
+  id: string;
+  report_id: string;
+  model_version: string;
+  status: "succeeded" | "unable_to_assess" | "failed" | "not_applicable" | string;
+  visual_score: number | null;
+  features: {
+    roi_pixels?: number;
+    roi_method?: string;
+    road_roi_ratio?: number;
+    damage_union_pixels?: number;
+    largest_damage_pixels?: number;
+    object_count?: number;
+    sharpness?: number;
+    scoring_version?: string;
+    vsi_components?: {
+      scoring_version?: string;
+      A?: number;
+      T?: number;
+      N?: number;
+      M?: number;
+      level?: string;
+    };
+  } | null;
+  objects: Array<{
+    class: string;
+    confidence: number;
+    bbox_xyxy?: number[];
+    area_pixels?: number;
+    mask_ref?: string;
+  }> | null;
+  quality_flags: string[] | null;
+  explanation: string;
+  created_at: string;
+}
+
 export interface OpsIncidentDetail {
   id: string;
   public_ref: string;
@@ -277,6 +313,7 @@ export interface OpsIncidentDetail {
     width: number;
     height: number;
   }>;
+  assessments?: OpsAssessment[];
   reopen_requests: Array<{
     id: string;
     cycle: number;

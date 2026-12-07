@@ -186,6 +186,84 @@ export function OpsIncidentPage() {
       </section>
 
       <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-semibold">Analisis AI (Indikatif / Advisory)</h2>
+          <span className="text-xs text-[var(--sk-ink-muted)]">
+            {(inc.assessments ?? []).length} hasil inferensi
+          </span>
+        </div>
+        <p className="rounded border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-950">
+          Hasil AI bersifat indikatif (advisory), bukan keputusan resmi atau pengukuran kedalaman/volume fisik.
+          Keputusan verifikasi, penolakan, dan prioritas tetap berada di operator.
+        </p>
+        {(inc.assessments ?? []).length === 0 ? (
+          <p className="text-xs text-[var(--sk-ink-muted)]">
+            Belum ada hasil asesmen AI untuk insiden ini.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {(inc.assessments ?? []).map((a) => {
+              const comp = a.features?.vsi_components;
+              const vsiBadge =
+                a.visual_score === null
+                  ? "Tidak dapat dinilai (tinjau manual)"
+                  : `${a.visual_score.toFixed(1)} / 100 (${
+                      a.visual_score < 40 ? "Rendah" : a.visual_score < 75 ? "Sedang" : "Tinggi"
+                    })`;
+              return (
+                <li
+                  key={a.id}
+                  className="rounded border border-[var(--sk-border)] p-3 text-xs space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono font-semibold">
+                      {a.model_version} · status: {a.status}
+                    </span>
+                    <span className="font-semibold text-[var(--sk-primary)]">
+                      VSI: {vsiBadge}
+                    </span>
+                  </div>
+                  <p className="text-[var(--sk-ink)]">{a.explanation}</p>
+                  {comp && (
+                    <div className="flex flex-wrap gap-3 rounded bg-[var(--sk-surface-muted)] px-2.5 py-1.5 font-mono">
+                      <span>A (luas ROI): {comp.A ?? "-"}</span>
+                      <span>T (kelas): {comp.T ?? "-"}</span>
+                      <span>N (jumlah): {comp.N ?? "-"}</span>
+                      <span>M (terbesar): {comp.M ?? "-"}</span>
+                    </div>
+                  )}
+                  {(a.objects ?? []).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(a.objects ?? []).map((obj, idx) => (
+                        <span
+                          key={`${a.id}-obj-${idx}`}
+                          className="rounded border border-[var(--sk-border)] bg-[var(--sk-surface-muted)] px-2 py-0.5 font-mono"
+                        >
+                          {obj.class} ({Math.round(obj.confidence * 100)}%)
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {(a.quality_flags ?? []).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(a.quality_flags ?? []).map((flag) => (
+                        <span
+                          key={`${a.id}-flag-${flag}`}
+                          className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-mono text-amber-950"
+                        >
+                          {flag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
         <h2 className="text-base font-semibold">Laporan Warga & Media</h2>
         <ul className="space-y-2">
           {inc.reports.map((r) => (
