@@ -56,23 +56,29 @@
       "name": "DWSD: Dense Waste Segmentation Dataset",
       "version": "v1 (DOI 10.17632/gr99ny6b8p.1)",
       "source_url": "https://data.mendeley.com/datasets/gr99ny6b8p/1",
-      "status": "blocked_upstream_mendeley_502_manual_download_required",
+      "status": "inspected_read_only_local_zip",
+      "local_path": "ml/datasets/raw/dwsd_v1/DWSD.zip (nested DSWD Dense Waste Segmentation Dataset/DSWD.zip -> DSWD/{Train,Test}/{Image,Mask})",
       "upstream_probe": {
-        "mendeley_page_http": 200,
-        "mendeley_public_api_http": 502,
-        "estimated_zip_size_mb": 241.01
+        "outer_zip_bytes": 252625037,
+        "inner_zip_bytes": 252719363
       },
       "dataset_license": "CC BY 4.0",
-      "commercial_eligibility": "YES (with attribution and verification of local archive contents upon download)",
-      "format": "Dense waste segmentation masks (14 waste categories documented)",
-      "counts_documented": {
-        "images": 784,
-        "object_segments": 2350
+      "commercial_eligibility": true,
+      "format": "448x448 RGB PNG images + grayscale ('L') PNG masks with integer IDs 0..15 (no legend file bundled inside archive; collapsed to 0=background, >0=waste_pile for M5 VSI)",
+      "counts_verified": {
+        "total_images": 784,
+        "official_train_images": 640,
+        "official_test_images": 144,
+        "within_split_exact_duplicates": 0,
+        "cross_split_exact_duplicates": 0,
+        "unique_mask_ids": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        "foreground_waste_pixels_total": 26745420,
+        "background_pixels_total": 130606504
       },
       "task_compatibility": {
         "object_detection": true,
         "instance_segmentation": true,
-        "notes": "Newly provided dataset not yet listed in docs/04 or docs/10; log via M0 ADR."
+        "notes": "Verified leak-free 784-pair dataset under CC BY 4.0; commercial_approved lineage for M5 waste_pile segmentation."
       }
     },
     {
