@@ -845,14 +845,33 @@ pub async fn create_report(
 
     let mut job_id: Option<Uuid> = None;
     let ai_status = if ai_enabled {
+        let active_model_version: Option<String> = sqlx::query_scalar(
+            r#"
+            SELECT version
+            FROM app.model_versions
+            WHERE category_id = $1 AND active = true
+            LIMIT 1
+            "#,
+        )
+        .bind(category_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .unwrap_or(None);
+
+        let selected_model_version = active_model_version
+            .or_else(|| std::env::var("AI_DEFAULT_MODEL_VERSION").ok())
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "synthetic-poc-1".to_string());
+
         let jid = Uuid::new_v4();
-        let dedupe_key = format!("assess:{report_id}:synthetic-poc-1");
+        let dedupe_key = format!("assess:{report_id}:{selected_model_version}");
         let payload = serde_json::json!({
             "job_id": jid,
             "report_id": report_id,
             "incident_id": incident_id,
+            "input_media_id": primary_media_id,
             "category": input.category,
-            "model_version": "synthetic-poc-1",
+            "model_version": selected_model_version,
             "s3_key": raw_storage_key,
             "sha256": raw_sha256,
         });

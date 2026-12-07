@@ -654,6 +654,40 @@ pub async fn ops_incident_detail(
         })
         .collect();
 
+    let assessment_rows = sqlx::query(
+        r#"
+        SELECT a.id, a.report_id, a.model_version, a.status, a.visual_score,
+               a.features, a.objects, a.quality_flags, a.explanation,
+               to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM app.assessments a
+        INNER JOIN app.reports r ON r.id = a.report_id
+        WHERE r.incident_id = $1
+        ORDER BY a.created_at DESC
+        "#,
+    )
+    .bind(incident_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    let assessments: Vec<serde_json::Value> = assessment_rows
+        .into_iter()
+        .map(|ar| {
+            serde_json::json!({
+                "id": ar.get::<Uuid, _>("id"),
+                "report_id": ar.get::<Uuid, _>("report_id"),
+                "model_version": ar.get::<String, _>("model_version"),
+                "status": ar.get::<String, _>("status"),
+                "visual_score": ar.get::<Option<f64>, _>("visual_score"),
+                "features": ar.get::<Option<serde_json::Value>, _>("features"),
+                "objects": ar.get::<Option<serde_json::Value>, _>("objects"),
+                "quality_flags": ar.get::<Option<serde_json::Value>, _>("quality_flags"),
+                "explanation": ar.get::<String, _>("explanation"),
+                "created_at": ar.get::<String, _>("created_at"),
+            })
+        })
+        .collect();
+
     (
         StatusCode::OK,
         Json(ApiSuccess {
@@ -683,6 +717,7 @@ pub async fn ops_incident_detail(
                 "active_assignment": active_assign,
                 "reports": reports,
                 "media": media,
+                "assessments": assessments,
                 "reopen_requests": reopen_requests,
                 "status_events": status_events,
                 "audit_events": audit_events,
