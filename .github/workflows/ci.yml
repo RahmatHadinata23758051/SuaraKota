@@ -1,0 +1,146 @@
+name: SuaraKota CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  rust-core:
+    name: Rust Core (fmt, clippy, unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/core
+      - name: Check formatting
+        working-directory: services/core
+        run: cargo fmt --check
+      - name: Run Clippy
+        working-directory: services/core
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run unit tests
+        working-directory: services/core
+        run: cargo test
+
+  auth-service:
+    name: Auth Service (typecheck, unit tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: services/auth/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: services/auth
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: services/auth
+        run: pnpm typecheck
+      - name: Run unit tests
+        working-directory: services/auth
+        run: pnpm test
+
+  web-app:
+    name: Web App (typecheck, unit tests, production build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Install dependencies
+        working-directory: apps/web
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        working-directory: apps/web
+        run: pnpm typecheck
+      - name: Run unit tests
+        working-directory: apps/web
+        run: pnpm test
+      - name: Build
+        working-directory: apps/web
+        run: pnpm build
+
+  ai-service:
+    name: AI Inference Service (pytest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Sync Python environment
+        working-directory: services/ai
+        run: uv sync --frozen
+      - name: Generate deterministic test fixture
+        working-directory: services/ai
+        run: uv run python fixtures/generate_fixture.py
+      - name: Run pytest
+        working-directory: services/ai
+        run: uv run pytest -v
+
+  fresh-install-migrations:
+    name: Fresh Install Migrations (PostGIS)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4-alpine
+        env:
+          POSTGRES_DB: suarakota
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: sk_ci_postgres_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d suarakota"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/core
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Initialize isolated auth/app schemas
+        run: |
+          PGPASSWORD=sk_ci_postgres_password psql -h 127.0.0.1 -U postgres -d suarakota -v ON_ERROR_STOP=1 -f infra/postgres/init/01-schemas.sql
+      - name: Run Better Auth migrations
+        working-directory: services/auth
+        env:
+          DATABASE_AUTH_URL: postgres://suarakota_auth:sk_dev_auth_pass_change_me@127.0.0.1:5432/suarakota
+          BETTER_AUTH_SECRET: ci_only_better_auth_secret_32_bytes_minimum
+          BETTER_AUTH_URL: http://127.0.0.1:8088
+          INTERNAL_AUTH_SERVICE_TOKEN: ci_internal_auth_token
+        run: |
+          pnpm install --frozen-lockfile
+          npx tsx src/migrate.ts
+      - name: Run Core SQL migrations twice (fresh + idempotent)
+        working-directory: services/core
+        env:
+          DATABASE_CORE_URL: postgres://suarakota_core:sk_dev_core_pass_change_me@127.0.0.1:5432/suarakota
+          S3_ENDPOINT: http://127.0.0.1:9000
+          S3_BUCKET: suarakota-private
+          S3_ACCESS_KEY: suarakota_s3_dev
+          S3_SECRET_KEY: sk_dev_s3_secret_change_me
+          INTERNAL_AUTH_SERVICE_TOKEN: ci_internal_auth_token
+          INTERNAL_AI_SERVICE_TOKEN: ci_internal_ai_token
+        run: |
+          cargo run --bin suarakota-migrate
+          cargo run --bin suarakota-migrate
