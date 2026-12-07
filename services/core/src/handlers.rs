@@ -1,0 +1,1144 @@
+use std::io::Cursor;
+
+use axum::body::Body;
+use axum::extract::{Multipart, Query};
+use image::{ImageFormat, ImageReader};
+use laravel::container::Inject;
+use laravel::http::{HeaderMap, IntoResponse, Json, Response, StatusCode, header};
+use laravel::routing::Params;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Row};
+use uuid::Uuid;
+
+use suarakota_core::auth::{AuthClient, AuthError, VerifiedActor};
+use suarakota_core::config::CoreConfig;
+use suarakota_core::s3::S3Client;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub pool: PgPool,
+    pub auth: AuthClient,
+    pub s3: S3Client,
+    pub cfg: CoreConfig,
+}
+
+#[derive(Serialize)]
+struct ErrorEnvelope<'a> {
+    error: ErrorBody<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorBody<'a> {
+    code: &'a str,
+    message: String,
+    request_id: String,
+}
+
+pub fn json_error(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+    let body = ErrorEnvelope {
+        error: ErrorBody {
+            code,
+            message: message.into(),
+            request_id: Uuid::new_v4().to_string(),
+        },
+    };
+    (status, Json(body)).into_response()
+}
+
+fn auth_err_response(err: AuthError) -> Response {
+    json_error(err.status, err.code, err.message)
+}
+
+async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<VerifiedActor, Response> {
+    let auth_header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    state
+        .auth
+        .authenticate_bearer(auth_header)
+        .await
+        .map_err(auth_err_response)
+}
+
+fn require_operator_mfa(actor: &VerifiedActor) -> Result<(), Response> {
+    if actor.role != "operator" {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN_ROLE",
+            "Operator role required",
+        ));
+    }
+    if !actor.email_verified {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "EMAIL_UNVERIFIED",
+            "Verified email required",
+        ));
+    }
+    if !actor.mfa_verified_in_session {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "MFA_REQUIRED",
+            "Current session MFA verification required",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn health_live() -> impl IntoResponse {
+    (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
+}
+
+#[derive(Deserialize)]
+pub struct NearbyQuery {
+    pub lat: f64,
+    pub lng: f64,
+    pub category: String,
+    pub radius_m: Option<f64>,
+}
+
+pub async fn nearby_incidents(
+    state: Inject<AppState>,
+    Query(q): Query<NearbyQuery>,
+) -> Response {
+    if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lng) {
+        return json_error(StatusCode::BAD_REQUEST, "INVALID_COORDS", "Invalid coordinates");
+    }
+    let radius = q.radius_m.unwrap_or(15.0).clamp(5.0, 100.0);
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            i.public_ref,
+            c.code AS category,
+            COALESCE(i.public_title, c.label) AS title,
+            i.status,
+            ST_Y(i.location::geometry) AS lat,
+            ST_X(i.location::geometry) AS lng,
+            ST_Distance(i.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distance_m,
+            to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM app.incidents i
+        INNER JOIN app.categories c ON c.id = i.category_id
+        WHERE c.code = $3
+          AND i.visibility = 'published'
+          AND i.status IN ('verified', 'in_progress')
+          AND ST_DWithin(i.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $4)
+        ORDER BY distance_m ASC, i.id ASC
+        LIMIT 20
+        "#,
+    )
+    .bind(q.lng)
+    .bind(q.lat)
+    .bind(&q.category)
+    .bind(radius)
+    .fetch_all(&state.pool)
+    .await;
+
+    match rows {
+        Ok(list) => {
+            let items: Vec<serde_json::Value> = list
+                .into_iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "public_ref": r.get::<String, _>("public_ref"),
+                        "category": r.get::<String, _>("category"),
+                        "title": r.get::<String, _>("title"),
+                        "status": r.get::<String, _>("status"),
+                        "location": {
+                            "lat": r.get::<f64, _>("lat"),
+                            "lng": r.get::<f64, _>("lng"),
+                        },
+                        "distance_m": r.get::<f64, _>("distance_m"),
+                        "created_at": r.get::<String, _>("created_at"),
+                    })
+                })
+                .collect();
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "data": items,
+                    "meta": { "request_id": Uuid::new_v4().to_string(), "radius_m": radius }
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Spatial query failed: {e}"),
+        ),
+    }
+}
+
+fn sniff_allowed_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("image/png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+pub async fn stage_media(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if !actor.email_verified {
+        return json_error(StatusCode::FORBIDDEN, "EMAIL_UNVERIFIED", "Verified email required");
+    }
+
+    const MAX_BYTES: usize = 10 * 1024 * 1024;
+    const MAX_PIXELS: u64 = 20_000_000;
+
+    let mut file_bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") {
+            match field.bytes().await {
+                Ok(b) => {
+                    if b.len() > MAX_BYTES {
+                        return json_error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "FILE_TOO_LARGE",
+                            "File exceeds 10 MB limit",
+                        );
+                    }
+                    file_bytes = Some(b.to_vec());
+                    break;
+                }
+                Err(_) => {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_MULTIPART",
+                        "Failed to read uploaded file",
+                    );
+                }
+            }
+        }
+    }
+
+    let raw_bytes = match file_bytes {
+        Some(b) if !b.is_empty() => b,
+        _ => {
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                "MISSING_FILE",
+                "Multipart field 'file' is required",
+            );
+        }
+    };
+
+    let Some(mime) = sniff_allowed_image_mime(&raw_bytes) else {
+        return json_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_MEDIA",
+            "Only JPEG, PNG, and WebP images are permitted",
+        );
+    };
+
+    let reader = match ImageReader::new(Cursor::new(&raw_bytes)).with_guessed_format() {
+        Ok(r) => r,
+        Err(_) => {
+            return json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA",
+                "Unrecognized image stream",
+            );
+        }
+    };
+
+    let decoded = match reader.decode() {
+        Ok(img) => img,
+        Err(_) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "CORRUPT_IMAGE",
+                "Failed to decode image",
+            );
+        }
+    };
+
+    let width = decoded.width();
+    let height = decoded.height();
+    if (width as u64) * (height as u64) > MAX_PIXELS {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "IMAGE_TOO_LARGE",
+            "Image exceeds 20 megapixels",
+        );
+    }
+
+    // Re-encode to JPEG to strip all EXIF/GPS/XMP metadata from public derivative
+    let mut clean_jpeg = Vec::new();
+    if decoded
+        .to_rgb8()
+        .write_to(&mut Cursor::new(&mut clean_jpeg), ImageFormat::Jpeg)
+        .is_err()
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "IMAGE_ENCODE_FAILED",
+            "Failed to generate sanitized derivative",
+        );
+    }
+
+    let media_id = Uuid::new_v4();
+    let raw_key = format!("raw/{media_id}");
+    let derivative_key = format!("derivatives/{media_id}.jpg");
+    let raw_sha256 = hex::encode(Sha256::digest(&raw_bytes));
+    let derivative_sha256 = hex::encode(Sha256::digest(&clean_jpeg));
+
+    if let Err(e) = state.s3.put_object(&raw_key, &raw_bytes, mime).await {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "STORAGE_UNAVAILABLE",
+            format!("Failed to store raw media: {e}"),
+        );
+    }
+    if let Err(e) = state
+        .s3
+        .put_object(&derivative_key, &clean_jpeg, "image/jpeg")
+        .await
+    {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "STORAGE_UNAVAILABLE",
+            format!("Failed to store derivative media: {e}"),
+        );
+    }
+
+    let inserted = sqlx::query(
+        r#"
+        INSERT INTO app.media
+            (id, owner_subject, raw_storage_key, derivative_storage_key, raw_sha256, derivative_sha256, mime, bytes, width, height, state, moderation_state)
+        VALUES
+            ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'staged', 'pending')
+        "#,
+    )
+    .bind(media_id)
+    .bind(&actor.subject)
+    .bind(&raw_key)
+    .bind(&derivative_key)
+    .bind(&raw_sha256)
+    .bind(&derivative_sha256)
+    .bind(mime)
+    .bind(raw_bytes.len() as i64)
+    .bind(width as i32)
+    .bind(height as i32)
+    .execute(&state.pool)
+    .await;
+
+    if let Err(e) = inserted {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to persist media metadata: {e}"),
+        );
+    }
+
+    (
+        StatusCode::CREATED,
+        Json(serde_json::json!({
+            "data": {
+                "media_id": media_id,
+                "sha256": raw_sha256,
+                "derivative_sha256": derivative_sha256,
+                "width": width,
+                "height": height
+            },
+            "meta": { "request_id": Uuid::new_v4().to_string() }
+        })),
+    )
+        .into_response()
+}
+
+pub async fn get_media(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    Params(id): Params<Uuid>,
+) -> Response {
+    let row = sqlx::query(
+        r#"
+        SELECT owner_subject, derivative_storage_key, moderation_state
+        FROM app.media
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await;
+
+    let row = match row {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Media not found"),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Media lookup error: {e}"),
+            );
+        }
+    };
+
+    let moderation_state: String = row.get("moderation_state");
+    let owner_subject: String = row.get("owner_subject");
+    let derivative_key: String = row.get("derivative_storage_key");
+
+    if moderation_state != "approved" {
+        let actor = match authenticate(&state, &headers).await {
+            Ok(a) => a,
+            Err(r) => return r,
+        };
+        let is_owner = actor.subject == owner_subject;
+        let is_op_mfa = actor.role == "operator" && actor.mfa_verified_in_session;
+        if !is_owner && !is_op_mfa {
+            return json_error(
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "Media not found",
+            );
+        }
+    }
+
+    match state.s3.get_object(&derivative_key).await {
+        Ok(bytes) => Response::from_http(
+            axum::http::Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "private, no-store")
+                .body(Body::from(bytes))
+                .unwrap(),
+        ),
+        Err(e) => json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "STORAGE_ERROR",
+            format!("Failed to read media derivative: {e}"),
+        ),
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct LocationInput {
+    pub lat: f64,
+    pub lng: f64,
+    pub accuracy_m: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct CreateReportInput {
+    pub category: String,
+    pub location: LocationInput,
+    pub media_ids: Vec<Uuid>,
+    pub description: Option<String>,
+}
+
+pub async fn create_report(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    axum::Json(input): axum::Json<CreateReportInput>,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if actor.role != "citizen" {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN_ROLE",
+            "Only citizens may submit reports",
+        );
+    }
+    if !actor.email_verified {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "EMAIL_UNVERIFIED",
+            "Verified email is required before submitting reports",
+        );
+    }
+    let Some(idem_key) = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "MISSING_IDEMPOTENCY_KEY",
+            "Idempotency-Key header is required",
+        );
+    };
+
+    if !(-90.0..=90.0).contains(&input.location.lat)
+        || !(-180.0..=180.0).contains(&input.location.lng)
+    {
+        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_COORDS", "Invalid GPS coordinates");
+    }
+    if input.media_ids.is_empty() || input.media_ids.len() > 3 {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_MEDIA",
+            "Provide 1 to 3 staged media IDs",
+        );
+    }
+    if let Some(desc) = &input.description
+        && desc.len() > 1000
+    {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DESCRIPTION_TOO_LONG",
+            "Description must be <= 1000 characters",
+        );
+    }
+
+    let payload_bytes = serde_json::to_vec(&input).unwrap_or_default();
+    let payload_hash = hex::encode(Sha256::digest(&payload_bytes));
+
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to start transaction: {e}"),
+            );
+        }
+    };
+
+    let existing_idem = sqlx::query(
+        r#"
+        SELECT payload_hash, response_json
+        FROM app.idempotency_keys
+        WHERE subject = $1 AND operation = 'create_report' AND key = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&idem_key)
+    .fetch_optional(&mut *tx)
+    .await;
+
+    match existing_idem {
+        Ok(Some(row)) => {
+            let stored_hash: String = row.get("payload_hash");
+            if stored_hash != payload_hash {
+                return json_error(
+                    StatusCode::CONFLICT,
+                    "IDEMPOTENCY_CONFLICT",
+                    "Idempotency-Key reused with different payload",
+                );
+            }
+            let stored_resp: serde_json::Value = row.get("response_json");
+            let _ = tx.commit().await;
+            return (StatusCode::CREATED, Json(stored_resp)).into_response();
+        }
+        Ok(None) => {}
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Idempotency check failed: {e}"),
+            );
+        }
+    }
+
+    let cat_row = sqlx::query(
+        r#"
+        SELECT id, ai_enabled
+        FROM app.categories
+        WHERE code = $1 AND enabled = true
+        "#,
+    )
+    .bind(&input.category)
+    .fetch_optional(&mut *tx)
+    .await;
+
+    let (category_id, ai_enabled): (Uuid, bool) = match cat_row {
+        Ok(Some(r)) => (r.get("id"), r.get("ai_enabled")),
+        Ok(None) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_CATEGORY",
+                "Unknown or disabled category",
+            );
+        }
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Category lookup failed: {e}"),
+            );
+        }
+    };
+
+    let primary_media_id = input.media_ids[0];
+    let media_row = sqlx::query(
+        r#"
+        SELECT id, owner_subject, state, raw_storage_key, raw_sha256
+        FROM app.media
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(primary_media_id)
+    .fetch_optional(&mut *tx)
+    .await;
+
+    let (raw_storage_key, raw_sha256): (String, String) = match media_row {
+        Ok(Some(r)) => {
+            let owner: String = r.get("owner_subject");
+            let mstate: String = r.get("state");
+            if owner != actor.subject || mstate != "staged" {
+                return json_error(
+                    StatusCode::CONFLICT,
+                    "INVALID_MEDIA_STATE",
+                    "Media does not belong to caller or is not staged",
+                );
+            }
+            (r.get("raw_storage_key"), r.get("raw_sha256"))
+        }
+        Ok(None) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "MEDIA_NOT_FOUND",
+                "Staged media not found",
+            );
+        }
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Media lock failed: {e}"),
+            );
+        }
+    };
+
+    let incident_id = Uuid::new_v4();
+    let report_id = Uuid::new_v4();
+    let short = &incident_id.to_string()[..8].to_uppercase();
+    let public_ref = format!("SK-{short}");
+    let report_ref = format!("RPT-{short}");
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.incidents (id, public_ref, category_id, location, status, visibility)
+        VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, 'submitted', 'private')
+        "#,
+    )
+    .bind(incident_id)
+    .bind(&public_ref)
+    .bind(category_id)
+    .bind(input.location.lng)
+    .bind(input.location.lat)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to insert incident: {e}"),
+        );
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.reports (id, reference, incident_id, citizen_id, category_id, location, gps_accuracy_m, description)
+        VALUES ($1, $2, $3, $4, $5, ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography, $8, $9)
+        "#,
+    )
+    .bind(report_id)
+    .bind(&report_ref)
+    .bind(incident_id)
+    .bind(&actor.subject)
+    .bind(category_id)
+    .bind(input.location.lng)
+    .bind(input.location.lat)
+    .bind(input.location.accuracy_m)
+    .bind(&input.description)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to insert report: {e}"),
+        );
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        UPDATE app.media
+        SET state = 'committed', report_id = $1
+        WHERE id = ANY($2) AND owner_subject = $3 AND state = 'staged'
+        "#,
+    )
+    .bind(report_id)
+    .bind(&input.media_ids)
+    .bind(&actor.subject)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to commit media: {e}"),
+        );
+    }
+
+    let mut job_id: Option<Uuid> = None;
+    let ai_status = if ai_enabled {
+        let jid = Uuid::new_v4();
+        let dedupe_key = format!("assess:{report_id}:synthetic-poc-1");
+        let payload = serde_json::json!({
+            "job_id": jid,
+            "report_id": report_id,
+            "incident_id": incident_id,
+            "category": input.category,
+            "model_version": "synthetic-poc-1",
+            "s3_key": raw_storage_key,
+            "sha256": raw_sha256,
+        });
+        if let Err(e) = sqlx::query(
+            r#"
+            INSERT INTO app.outbox_jobs (id, kind, dedupe_key, payload, state)
+            VALUES ($1, 'ai_assessment', $2, $3, 'queued')
+            "#,
+        )
+        .bind(jid)
+        .bind(dedupe_key)
+        .bind(payload)
+        .execute(&mut *tx)
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to enqueue outbox job: {e}"),
+            );
+        }
+        job_id = Some(jid);
+        "queued"
+    } else {
+        "not_applicable"
+    };
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff)
+        VALUES ($1, $2, 'report.submitted', 'report', $3, $4)
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&actor.role)
+    .bind(report_id)
+    .bind(serde_json::json!({ "incident_id": incident_id, "category": input.category }))
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to write audit log: {e}"),
+        );
+    }
+
+    let response_json = serde_json::json!({
+        "data": {
+            "report_id": report_id,
+            "reference": report_ref,
+            "incident_id": incident_id,
+            "public_ref": public_ref,
+            "report_state": "pending",
+            "incident_status": "submitted",
+            "ai_job_status": ai_status,
+            "job_id": job_id
+        },
+        "meta": { "request_id": Uuid::new_v4().to_string() }
+    });
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.idempotency_keys (subject, operation, key, payload_hash, response_json)
+        VALUES ($1, 'create_report', $2, $3, $4)
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&idem_key)
+    .bind(&payload_hash)
+    .bind(&response_json)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to store idempotency key: {e}"),
+        );
+    }
+
+    if let Err(e) = tx.commit().await {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Commit failed: {e}"),
+        );
+    }
+
+    (StatusCode::CREATED, Json(response_json)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct ClaimInput {
+    pub revision: i64,
+}
+
+pub async fn claim_incident(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    Params(incident_id): Params<Uuid>,
+    axum::Json(input): axum::Json<ClaimInput>,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(resp) = require_operator_mfa(&actor) {
+        return resp;
+    }
+
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to begin claim tx: {e}"),
+            );
+        }
+    };
+
+    let row = sqlx::query(
+        r#"
+        SELECT status, revision
+        FROM app.incidents
+        WHERE id = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(incident_id)
+    .fetch_optional(&mut *tx)
+    .await;
+
+    let (status, revision): (String, i64) = match row {
+        Ok(Some(r)) => (r.get("status"), r.get("revision")),
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Incident not found"),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to lock incident: {e}"),
+            );
+        }
+    };
+
+    if revision != input.revision {
+        return json_error(
+            StatusCode::CONFLICT,
+            "STALE_REVISION",
+            "Incident revision mismatch",
+        );
+    }
+    if status == "rejected" || status == "resolved" {
+        return json_error(
+            StatusCode::CONFLICT,
+            "INVALID_STATE",
+            "Incident is not claimable in current state",
+        );
+    }
+
+    let assignment_id = Uuid::new_v4();
+    let assign_res = sqlx::query(
+        r#"
+        INSERT INTO app.assignments (id, incident_id, operator_id, purpose)
+        VALUES ($1, $2, $3, 'handling')
+        "#,
+    )
+    .bind(assignment_id)
+    .bind(incident_id)
+    .bind(&actor.subject)
+    .execute(&mut *tx)
+    .await;
+
+    if let Err(e) = assign_res {
+        if let sqlx::Error::Database(db_err) = &e
+            && db_err.code().as_deref() == Some("23505")
+        {
+            return json_error(
+                StatusCode::CONFLICT,
+                "INCIDENT_ALREADY_CLAIMED",
+                "Laporan sudah diambil operator lain",
+            );
+        }
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Assignment insert failed: {e}"),
+        );
+    }
+
+    let next_status = if status == "submitted" {
+        "under_review"
+    } else {
+        status.as_str()
+    };
+    let next_revision = revision + 1;
+
+    if let Err(e) = sqlx::query(
+        r#"
+        UPDATE app.incidents
+        SET status = $1, revision = $2
+        WHERE id = $3
+        "#,
+    )
+    .bind(next_status)
+    .bind(next_revision)
+    .bind(incident_id)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Incident update failed: {e}"),
+        );
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff)
+        VALUES ($1, $2, 'incident.claimed', 'incident', $3, $4)
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&actor.role)
+    .bind(incident_id)
+    .bind(serde_json::json!({ "assignment_id": assignment_id, "from": status, "to": next_status }))
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Audit insert failed: {e}"),
+        );
+    }
+
+    if let Err(e) = tx.commit().await {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Claim commit failed: {e}"),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "data": {
+                "incident_id": incident_id,
+                "assignment_id": assignment_id,
+                "status": next_status,
+                "revision": next_revision
+            },
+            "meta": { "request_id": Uuid::new_v4().to_string() }
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub struct OverrideInput {
+    pub priority: f64,
+    pub reason: String,
+}
+
+pub async fn override_priority(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    Params(incident_id): Params<Uuid>,
+    axum::Json(input): axum::Json<OverrideInput>,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(resp) = require_operator_mfa(&actor) {
+        return resp;
+    }
+    if !(0.0..=100.0).contains(&input.priority) || input.reason.trim().is_empty() {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_OVERRIDE",
+            "Priority must be 0..=100 and reason is required",
+        );
+    }
+
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to begin tx: {e}"),
+            );
+        }
+    };
+
+    let assigned = sqlx::query(
+        r#"
+        SELECT operator_id
+        FROM app.assignments
+        WHERE incident_id = $1 AND released_at IS NULL
+        "#,
+    )
+    .bind(incident_id)
+    .fetch_optional(&mut *tx)
+    .await;
+
+    match assigned {
+        Ok(Some(r)) => {
+            let op: String = r.get("operator_id");
+            if op != actor.subject {
+                return json_error(
+                    StatusCode::FORBIDDEN,
+                    "NOT_OWNER",
+                    "Only current assigned operator may override priority",
+                );
+            }
+        }
+        Ok(None) => {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                "NOT_OWNER",
+                "Incident has no active assignment",
+            );
+        }
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Assignment check failed: {e}"),
+            );
+        }
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        UPDATE app.incidents
+        SET effective_priority = $1, manual_override_active = true, revision = revision + 1
+        WHERE id = $2
+        "#,
+    )
+    .bind(input.priority)
+    .bind(incident_id)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Override update failed: {e}"),
+        );
+    }
+
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff)
+        VALUES ($1, $2, 'incident.priority_override', 'incident', $3, $4)
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&actor.role)
+    .bind(incident_id)
+    .bind(serde_json::json!({ "effective_priority": input.priority, "reason": input.reason }))
+    .execute(&mut *tx)
+    .await;
+
+    if let Err(e) = tx.commit().await {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Commit failed: {e}"),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "data": { "incident_id": incident_id, "effective_priority": input.priority, "manual_override_active": true },
+            "meta": { "request_id": Uuid::new_v4().to_string() }
+        })),
+    )
+        .into_response()
+}
+
+pub async fn analytics_overview(state: Inject<AppState>, headers: HeaderMap) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if actor.role != "observer" && actor.role != "operator" {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "FORBIDDEN_ROLE",
+            "Observer or operator role required",
+        );
+    }
+    if !actor.mfa_verified_in_session {
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "MFA_REQUIRED",
+            "Current session MFA verification required",
+        );
+    }
+
+    let row = sqlx::query(
+        r#"
+        SELECT
+            (SELECT count(*) FROM app.incidents) AS incidents_total,
+            (SELECT count(*) FROM app.reports) AS reports_total,
+            (SELECT count(*) FROM app.incidents WHERE status NOT IN ('resolved', 'rejected')) AS open_backlog
+        "#,
+    )
+    .fetch_one(&state.pool)
+    .await;
+
+    match row {
+        Ok(r) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "data": {
+                    "incidents_total": r.get::<i64, _>("incidents_total"),
+                    "reports_total": r.get::<i64, _>("reports_total"),
+                    "open_backlog": r.get::<i64, _>("open_backlog")
+                },
+                "meta": { "request_id": Uuid::new_v4().to_string() }
+            })),
+        )
+            .into_response(),
+        Err(e) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Analytics query failed: {e}"),
+        ),
+    }
+}
