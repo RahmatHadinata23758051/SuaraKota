@@ -9,6 +9,8 @@ use uuid::Uuid;
 use suarakota_core::auth::VerifiedActor;
 use suarakota_core::domain::dto::{ApiMeta, ApiSuccess};
 use suarakota_core::domain::policy::{self, IncidentStatus};
+use suarakota_core::domain::priority;
+use suarakota_core::priority_engine::{fetch_priority_snapshot, recompute_incident_priority_tx};
 
 use crate::handlers::{AppState, authenticate, json_error, policy_err_response};
 
@@ -25,7 +27,6 @@ struct LockedIncident {
     revision: i64,
     assignment_id: Uuid,
     assignment_purpose: String,
-    system_priority: Option<f64>,
 }
 
 async fn lock_owned_incident(
@@ -36,7 +37,7 @@ async fn lock_owned_incident(
 ) -> Result<LockedIncident, Response> {
     let inc = sqlx::query(
         r#"
-        SELECT id, status, visibility, cycle, revision, system_priority
+        SELECT id, status, visibility, cycle, revision
         FROM app.incidents
         WHERE id = $1
         FOR UPDATE
@@ -110,7 +111,6 @@ async fn lock_owned_incident(
         revision,
         assignment_id: assignment_id.expect("owner check guarantees assignment exists"),
         assignment_purpose,
-        system_priority: inc_row.get("system_priority"),
     })
 }
 
@@ -250,6 +250,8 @@ pub async fn ops_queue(
             i.critical_flag,
             to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
             (SELECT count(*)::bigint FROM app.reports r WHERE r.incident_id = i.id) AS report_count,
+            (SELECT count(DISTINCT r.citizen_id)::bigint FROM app.reports r WHERE r.incident_id = i.id AND r.cycle = i.cycle AND r.review_state = 'accepted') AS distinct_accepted_citizens,
+            round((GREATEST(0.0, EXTRACT(EPOCH FROM (now() - i.created_at)) / 86400.0))::numeric, 2)::double precision AS elapsed_open_days,
             (SELECT count(*)::bigint FROM app.reopen_requests rr WHERE rr.incident_id = i.id AND rr.status = 'pending') AS pending_reopen_count
         FROM app.incidents i
         INNER JOIN app.categories c ON c.id = i.category_id
@@ -299,6 +301,8 @@ pub async fn ops_queue(
                         "unknown_score": r.get::<bool, _>("unknown_score"),
                         "critical_flag": r.get::<bool, _>("critical_flag"),
                         "report_count": r.get::<i64, _>("report_count"),
+                        "distinct_accepted_citizens": r.get::<i64, _>("distinct_accepted_citizens"),
+                        "elapsed_open_days": r.get::<f64, _>("elapsed_open_days"),
                         "pending_reopen_count": r.get::<i64, _>("pending_reopen_count"),
                         "created_at": r.get::<String, _>("created_at"),
                     })
@@ -688,6 +692,12 @@ pub async fn ops_incident_detail(
         })
         .collect();
 
+    let priority_breakdown = fetch_priority_snapshot(&state.pool, incident_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|snap| snap.breakdown);
+
     (
         StatusCode::OK,
         Json(ApiSuccess {
@@ -710,6 +720,7 @@ pub async fn ops_incident_detail(
                 "effective_priority": inc.get::<Option<f64>, _>("effective_priority"),
                 "manual_override_active": inc.get::<bool, _>("manual_override_active"),
                 "critical_flag": inc.get::<bool, _>("critical_flag"),
+                "priority_breakdown": priority_breakdown,
                 "published_at": inc.get::<Option<String>, _>("published_at"),
                 "verified_at": inc.get::<Option<String>, _>("verified_at"),
                 "resolved_at": inc.get::<Option<String>, _>("resolved_at"),
@@ -1032,6 +1043,26 @@ pub async fn review_report(
         );
     }
 
+    let prio_outcome = match recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        "recompute",
+        None,
+        false,
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to recompute incident priority: {e}"),
+            );
+        }
+    };
+
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_audit(
         &mut tx,
@@ -1068,7 +1099,8 @@ pub async fn review_report(
                 "report_id": report_id,
                 "incident_id": incident_id,
                 "review_state": decision,
-                "review_reason": reason
+                "review_reason": reason,
+                "priority_breakdown": prio_outcome.breakdown
             }),
             meta: ok_meta(corr),
         }),
@@ -1446,6 +1478,16 @@ pub async fn verify_incident(
         );
     }
 
+    let _ = recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        "recompute",
+        None,
+        false,
+    )
+    .await;
+
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_status_event(
         &mut tx,
@@ -1622,6 +1664,16 @@ pub async fn reject_incident(
         .await;
     }
 
+    let _ = recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        "recompute",
+        None,
+        false,
+    )
+    .await;
+
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_status_event(
         &mut tx,
@@ -1787,6 +1839,16 @@ pub async fn start_incident(
             format!("Failed to insert public update: {e}"),
         );
     }
+
+    let _ = recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        "recompute",
+        None,
+        false,
+    )
+    .await;
 
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_status_event(
@@ -2160,6 +2222,16 @@ pub async fn resolve_incident(
         );
     }
 
+    let _ = recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        "recompute",
+        None,
+        false,
+    )
+    .await;
+
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_status_event(
         &mut tx,
@@ -2254,6 +2326,20 @@ pub async fn set_priority_override(
     {
         return resp;
     }
+    let validated_risk = match input
+        .risk
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => match priority::validate_risk_level(raw) {
+            Ok(v) => Some(v),
+            Err(msg) => {
+                return json_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_RISK", msg);
+            }
+        },
+        None => None,
+    };
 
     let mut tx = match state.pool.begin().await {
         Ok(tx) => tx,
@@ -2292,7 +2378,7 @@ pub async fn set_priority_override(
     )
     .bind(incident_id)
     .bind(input.score)
-    .bind(input.risk.as_deref())
+    .bind(validated_risk.as_deref())
     .bind(crit)
     .bind(reason)
     .bind(&actor.subject)
@@ -2306,17 +2392,39 @@ pub async fn set_priority_override(
         );
     }
 
-    let eff = input.score.or(inc.system_priority);
+    let history_src = if input.score.is_some() {
+        "operator_override"
+    } else {
+        "recompute"
+    };
+    let outcome = match recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        history_src,
+        Some(reason),
+        false,
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to recompute priority after override: {e}"),
+            );
+        }
+    };
+
     let next_revision = inc.revision + 1;
     if let Err(e) = sqlx::query(
         r#"
         UPDATE app.incidents
-        SET effective_priority = $1, manual_override_active = true, critical_flag = $2,
-            revision = $3, updated_at = now()
-        WHERE id = $4
+        SET critical_flag = $1, revision = $2, updated_at = now()
+        WHERE id = $3
         "#,
     )
-    .bind(eff)
     .bind(crit)
     .bind(next_revision)
     .bind(incident_id)
@@ -2326,26 +2434,9 @@ pub async fn set_priority_override(
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DB_ERROR",
-            format!("Failed to update effective priority: {e}"),
+            format!("Failed to update critical flag/revision: {e}"),
         );
     }
-
-    let _ = sqlx::query(
-        r#"
-        INSERT INTO app.score_history
-            (incident_id, cycle, components, system_score, effective_score, override_reason, actor_subject, source)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'operator_override')
-        "#,
-    )
-    .bind(incident_id)
-    .bind(inc.cycle)
-    .bind(serde_json::json!({ "risk": input.risk, "critical_flag": crit }))
-    .bind(inc.system_priority)
-    .bind(eff)
-    .bind(reason)
-    .bind(&actor.subject)
-    .execute(&mut *tx)
-    .await;
 
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_audit(
@@ -2356,8 +2447,10 @@ pub async fn set_priority_override(
         incident_id,
         serde_json::json!({
             "incident_id": incident_id,
-            "system_priority": inc.system_priority,
-            "effective_priority": eff,
+            "system_priority": outcome.system_priority,
+            "effective_priority": outcome.effective_priority,
+            "manual_override_active": outcome.manual_override_active,
+            "risk_level": validated_risk,
             "critical_flag": crit,
             "reason": reason,
         }),
@@ -2382,10 +2475,11 @@ pub async fn set_priority_override(
         Json(ApiSuccess {
             data: serde_json::json!({
                 "incident_id": incident_id,
-                "system_priority": inc.system_priority,
-                "effective_priority": eff,
-                "manual_override_active": true,
+                "system_priority": outcome.system_priority,
+                "effective_priority": outcome.effective_priority,
+                "manual_override_active": outcome.manual_override_active,
                 "critical_flag": crit,
+                "priority_breakdown": outcome.breakdown,
                 "revision": next_revision
             }),
             meta: ok_meta(corr),
@@ -2452,12 +2546,31 @@ pub async fn revoke_priority_override(
     .execute(&mut *tx)
     .await;
 
+    let outcome = match recompute_incident_priority_tx(
+        &mut tx,
+        incident_id,
+        &actor.subject,
+        "override_revoked",
+        Some(reason),
+        false,
+    )
+    .await
+    {
+        Ok(o) => o,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to restore system priority: {e}"),
+            );
+        }
+    };
+
     let next_revision = inc.revision + 1;
     if let Err(e) = sqlx::query(
         r#"
         UPDATE app.incidents
-        SET effective_priority = system_priority, manual_override_active = false,
-            critical_flag = false, revision = $1, updated_at = now()
+        SET critical_flag = false, revision = $1, updated_at = now()
         WHERE id = $2
         "#,
     )
@@ -2469,24 +2582,9 @@ pub async fn revoke_priority_override(
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "DB_ERROR",
-            format!("Failed to restore system priority: {e}"),
+            format!("Failed to update critical flag/revision: {e}"),
         );
     }
-
-    let _ = sqlx::query(
-        r#"
-        INSERT INTO app.score_history
-            (incident_id, cycle, components, system_score, effective_score, override_reason, actor_subject, source)
-        VALUES ($1, $2, '{}'::jsonb, $3, $3, $4, $5, 'override_revoked')
-        "#,
-    )
-    .bind(incident_id)
-    .bind(inc.cycle)
-    .bind(inc.system_priority)
-    .bind(reason)
-    .bind(&actor.subject)
-    .execute(&mut *tx)
-    .await;
 
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_audit(
@@ -2497,7 +2595,7 @@ pub async fn revoke_priority_override(
         incident_id,
         serde_json::json!({
             "incident_id": incident_id,
-            "restored_priority": inc.system_priority,
+            "restored_priority": outcome.effective_priority,
             "reason": reason,
         }),
         None,
@@ -2521,10 +2619,11 @@ pub async fn revoke_priority_override(
         Json(ApiSuccess {
             data: serde_json::json!({
                 "incident_id": incident_id,
-                "system_priority": inc.system_priority,
-                "effective_priority": inc.system_priority,
-                "manual_override_active": false,
+                "system_priority": outcome.system_priority,
+                "effective_priority": outcome.effective_priority,
+                "manual_override_active": outcome.manual_override_active,
                 "critical_flag": false,
+                "priority_breakdown": outcome.breakdown,
                 "revision": next_revision
             }),
             meta: ok_meta(corr),
@@ -2656,7 +2755,7 @@ pub async fn decide_reopen_request(
         if let Err(e) = sqlx::query(
             r#"
             UPDATE app.incidents
-            SET status = 'under_review', cycle = $1, revision = $2, updated_at = now()
+            SET status = 'under_review', cycle = $1, revision = $2, critical_flag = false, updated_at = now()
             WHERE id = $3
             "#,
         )
@@ -2672,6 +2771,29 @@ pub async fn decide_reopen_request(
                 format!("Failed to reopen incident: {e}"),
             );
         }
+
+        // Revoke any previous cycle priority override/risk and reset cycle scores until new evidence arrives
+        let _ = sqlx::query(
+            r#"
+            UPDATE app.priority_overrides
+            SET revoked_at = now(), revoked_by = $1, revoke_reason = 'reopen_cycle_reset'
+            WHERE incident_id = $2 AND revoked_at IS NULL
+            "#,
+        )
+        .bind(&actor.subject)
+        .bind(incident_id)
+        .execute(&mut *tx)
+        .await;
+
+        let _ = recompute_incident_priority_tx(
+            &mut tx,
+            incident_id,
+            &actor.subject,
+            "recompute",
+            Some("reopen_cycle_reset"),
+            true,
+        )
+        .await;
 
         if inc.assignment_purpose == "reopen_review" {
             let _ = sqlx::query(r#"UPDATE app.assignments SET purpose = 'handling' WHERE id = $1"#)

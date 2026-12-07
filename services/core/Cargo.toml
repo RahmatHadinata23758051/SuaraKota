@@ -23,6 +23,10 @@ path = "src/bin/migrate.rs"
 name = "suarakota-register-model"
 path = "src/bin/register_model.rs"
 
+[[bin]]
+name = "suarakota-recompute-priority"
+path = "src/bin/recompute_priority.rs"
+
 [dependencies]
 laravel-rust = { version = "=0.2.0", default-features = false, features = ["database-postgres"] }
 axum = { version = "0.8", features = ["multipart"] }
