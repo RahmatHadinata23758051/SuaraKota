@@ -984,7 +984,7 @@ pub async fn claim_incident(
 
     let row = sqlx::query(
         r#"
-        SELECT status, revision
+        SELECT status, revision, cycle
         FROM app.incidents
         WHERE id = $1
         FOR UPDATE
@@ -994,8 +994,8 @@ pub async fn claim_incident(
     .fetch_optional(&mut *tx)
     .await;
 
-    let (status, revision): (String, i64) = match row {
-        Ok(Some(r)) => (r.get("status"), r.get("revision")),
+    let (status, revision, cycle): (String, i64, i32) = match row {
+        Ok(Some(r)) => (r.get("status"), r.get("revision"), r.get("cycle")),
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Incident not found"),
         Err(e) => {
             return json_error(
@@ -1013,24 +1013,50 @@ pub async fn claim_incident(
             "Incident revision mismatch",
         );
     }
-    if status == "rejected" || status == "resolved" {
+    if status == "rejected" {
         return json_error(
             StatusCode::CONFLICT,
             "INVALID_STATE",
-            "Incident is not claimable in current state",
+            "Incident is not claimable in rejected state",
         );
     }
+
+    let purpose = if status == "resolved" {
+        let pending_reopen: i64 = sqlx::query_scalar(
+            r#"
+            SELECT count(*)::bigint
+            FROM app.reopen_requests
+            WHERE incident_id = $1 AND status = 'pending'
+            "#,
+        )
+        .bind(incident_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0);
+
+        if pending_reopen == 0 {
+            return json_error(
+                StatusCode::CONFLICT,
+                "INVALID_STATE",
+                "Resolved incident without pending reopen request cannot be claimed",
+            );
+        }
+        "reopen_review"
+    } else {
+        "handling"
+    };
 
     let assignment_id = Uuid::new_v4();
     let assign_res = sqlx::query(
         r#"
         INSERT INTO app.assignments (id, incident_id, operator_id, purpose)
-        VALUES ($1, $2, $3, 'handling')
+        VALUES ($1, $2, $3, $4)
         "#,
     )
     .bind(assignment_id)
     .bind(incident_id)
     .bind(&actor.subject)
+    .bind(purpose)
     .execute(&mut *tx)
     .await;
 
@@ -1057,11 +1083,12 @@ pub async fn claim_incident(
         status.as_str()
     };
     let next_revision = revision + 1;
+    let correlation_id = Uuid::new_v4();
 
     if let Err(e) = sqlx::query(
         r#"
         UPDATE app.incidents
-        SET status = $1, revision = $2
+        SET status = $1, revision = $2, updated_at = now()
         WHERE id = $3
         "#,
     )
@@ -1078,16 +1105,45 @@ pub async fn claim_incident(
         );
     }
 
+    if next_status != status
+        && let Err(e) = sqlx::query(
+            r#"
+            INSERT INTO app.status_events (incident_id, cycle, from_status, to_status, actor_subject, correlation_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            "#,
+        )
+        .bind(incident_id)
+        .bind(cycle)
+        .bind(&status)
+        .bind(next_status)
+        .bind(&actor.subject)
+        .bind(correlation_id)
+        .execute(&mut *tx)
+        .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Status event insert failed: {e}"),
+        );
+    }
+
     if let Err(e) = sqlx::query(
         r#"
-        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff)
-        VALUES ($1, $2, 'incident.claimed', 'incident', $3, $4)
+        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff, correlation_id)
+        VALUES ($1, $2, 'incident.claimed', 'incident', $3, $4, $5)
         "#,
     )
     .bind(&actor.subject)
     .bind(&actor.role)
     .bind(incident_id)
-    .bind(serde_json::json!({ "assignment_id": assignment_id, "from": status, "to": next_status }))
+    .bind(serde_json::json!({
+        "assignment_id": assignment_id,
+        "purpose": purpose,
+        "from": status,
+        "to": next_status
+    }))
+    .bind(correlation_id)
     .execute(&mut *tx)
     .await
     {
@@ -1112,10 +1168,11 @@ pub async fn claim_incident(
             "data": {
                 "incident_id": incident_id,
                 "assignment_id": assignment_id,
+                "purpose": purpose,
                 "status": next_status,
                 "revision": next_revision
             },
-            "meta": { "request_id": Uuid::new_v4().to_string() }
+            "meta": { "request_id": correlation_id.to_string() }
         })),
     )
         .into_response()
