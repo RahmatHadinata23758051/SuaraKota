@@ -1,0 +1,40 @@
+{
+  "schema_version": "1.0",
+  "category": "waste",
+  "model_version": "waste-seg-fixture-v1",
+  "kind": "waste_segmentation_onnx",
+  "scoring_version": "vsi_waste_v1",
+  "artifact_file": "synthetic_waste_seg_v1.onnx",
+  "artifact_digest": "cddbac4f4a54c022264540e1b2c2f720e509734506230c4e3274c8d2f4dbf83f",
+  "input_name": "input",
+  "output_name": "logits",
+  "input_size": [
+    64,
+    64
+  ],
+  "normalization": {
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "labels": [
+    "background",
+    "waste_pile"
+  ],
+  "confidence_threshold": 0.45,
+  "min_component_pixels": 6,
+  "license_status": "commercial_approved",
+  "dataset_lineage": {
+    "id": "synthetic_m5_fixture",
+    "dataset_license": "MIT (synthetic deterministic test fixture)",
+    "commercial_eligibility": true
+  },
+  "parity_max_abs_diff": 0.0
+}
