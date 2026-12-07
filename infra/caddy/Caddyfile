@@ -15,7 +15,8 @@
 		reverse_proxy host.docker.internal:3000
 	}
 
+	# Frontend dev app (non-internal routes)
 	handle {
-		respond "Not Found" 404
+		reverse_proxy host.docker.internal:5173
 	}
 }
