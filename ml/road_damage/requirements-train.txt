@@ -1,0 +1,12 @@
+# Strictly permissive dependencies only (no AGPL training packages)
+torch>=2.3.0
+torchvision>=0.18.0
+segmentation-models-pytorch>=0.3.4
+albumentations>=1.4.0
+onnx>=1.16.0
+onnxscript>=0.1.0
+onnxruntime>=1.18.0
+pillow>=10.3.0
+numpy>=1.26.0
+pyyaml>=6.0.1
+tqdm>=4.66.0
