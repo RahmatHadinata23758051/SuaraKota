@@ -1,0 +1,36 @@
+[package]
+name = "suarakota-core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "suarakota_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "suarakota-core"
+path = "src/main.rs"
+
+[[bin]]
+name = "suarakota-worker"
+path = "src/bin/worker.rs"
+
+[dependencies]
+laravel-rust = { version = "=0.2.0", default-features = false, features = ["database-postgres"] }
+axum = { version = "0.8", features = ["multipart"] }
+tokio = { version = "1", features = ["full"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "json", "tls-rustls-ring"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+dotenvy = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+jsonwebtoken = "9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+sha2 = "0.10"
+hex = "0.4"
+hmac = "0.12"
+base64 = "0.22"
+bytes = "1"
+tracing = "0.1"
