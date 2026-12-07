@@ -1,0 +1,45 @@
+# Datasets, weights & ML artifacts
+ml/datasets/raw/
+ml/datasets/processed/
+ml/weights/
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.bin
+*.safetensors
+*.zip
+*.tar.gz
+
+# Secrets & certificates
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Build artifacts & dependencies
+target/
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+dist/
+build/
+.vite/
+.cache/
+
+# Local infrastructure volumes & logs
+infra/volumes/
+pgdata/
+minio-data/
+.local-storage/
+*.log
+coverage/
+playwright-report/
+test-results/
+
+.agent/
+docs/
+AGENTS.md
