@@ -1,0 +1,104 @@
+name: suarakota-m0
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: suarakota-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - suarakota-net
+
+  s3:
+    image: rustfs/rustfs:1.0.7
+    container_name: suarakota-s3
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      RUSTFS_ACCESS_KEY: ${S3_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${S3_SECRET_KEY}
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_VOLUMES: /data
+      RUSTFS_OBS_LOGGER_LEVEL: warn
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - s3data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/health >/dev/null 2>&1 || curl -fsS http://127.0.0.1:9000/health >/dev/null 2>&1 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - suarakota-net
+
+  mailpit:
+    image: axllent/mailpit:v1.22
+    container_name: suarakota-mailpit
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - suarakota-net
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: suarakota-caddy
+    restart: unless-stopped
+    mem_limit: 64m
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/internal/health >/dev/null 2>&1; test $? -ne 0 || exit 0"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - suarakota-net
+
+  k6:
+    image: grafana/k6:0.55.0
+    profiles: ["bench"]
+    mem_limit: 256m
+    volumes:
+      - ../benchmarks/k6:/scripts:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - suarakota-net
+
+volumes:
+  pgdata:
+  s3data:
+
+networks:
+  suarakota-net:
+    driver: bridge
