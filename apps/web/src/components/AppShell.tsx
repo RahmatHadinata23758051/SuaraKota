@@ -59,6 +59,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               Akses Petugas
             </Link>
+            <Link
+              to="/ops"
+              className="rounded border border-[var(--sk-border)] px-3 py-2 font-medium text-[var(--sk-ink)] hover:bg-[var(--sk-surface-muted)]"
+            >
+              Operasional
+            </Link>
           </nav>
         </div>
       </header>
@@ -69,8 +75,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <footer className="border-t border-[var(--sk-border)] bg-[var(--sk-surface)] py-4">
         <div className="mx-auto max-w-5xl px-4 text-xs text-[var(--sk-ink-muted)]">
-          SuaraKota · M2 Citizen + GIS · Data publik hanya menampilkan insiden terverifikasi tanpa
-          informasi pribadi pelapor.
+          SuaraKota · M3 Operator Lifecycle · Akses internal wajib MFA aktif; seluruh mutasi
+          tercatat dalam audit trail.
         </div>
       </footer>
     </div>
