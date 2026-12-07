@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use suarakota_core::auth::{AuthClient, AuthError, VerifiedActor};
 use suarakota_core::config::CoreConfig;
+use suarakota_core::domain::policy::{self, PolicyError};
 use suarakota_core::s3::S3Client;
 
 #[derive(Clone)]
@@ -20,6 +21,7 @@ pub struct AppState {
     pub pool: PgPool,
     pub auth: AuthClient,
     pub s3: S3Client,
+    #[allow(dead_code)]
     pub cfg: CoreConfig,
 }
 
@@ -50,7 +52,14 @@ fn auth_err_response(err: AuthError) -> Response {
     json_error(err.status, err.code, err.message)
 }
 
-async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<VerifiedActor, Response> {
+fn policy_err_response(err: PolicyError) -> Response {
+    json_error(err.status, err.code, err.message)
+}
+
+pub(crate) async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<VerifiedActor, Response> {
     let auth_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
@@ -62,28 +71,7 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<VerifiedA
 }
 
 fn require_operator_mfa(actor: &VerifiedActor) -> Result<(), Response> {
-    if actor.role != "operator" {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN_ROLE",
-            "Operator role required",
-        ));
-    }
-    if !actor.email_verified {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "EMAIL_UNVERIFIED",
-            "Verified email required",
-        ));
-    }
-    if !actor.mfa_verified_in_session {
-        return Err(json_error(
-            StatusCode::FORBIDDEN,
-            "MFA_REQUIRED",
-            "Current session MFA verification required",
-        ));
-    }
-    Ok(())
+    policy::require_operator_mfa(actor).map_err(policy_err_response)
 }
 
 pub async fn health_live() -> impl IntoResponse {
@@ -98,12 +86,13 @@ pub struct NearbyQuery {
     pub radius_m: Option<f64>,
 }
 
-pub async fn nearby_incidents(
-    state: Inject<AppState>,
-    Query(q): Query<NearbyQuery>,
-) -> Response {
+pub async fn nearby_incidents(state: Inject<AppState>, Query(q): Query<NearbyQuery>) -> Response {
     if !(-90.0..=90.0).contains(&q.lat) || !(-180.0..=180.0).contains(&q.lng) {
-        return json_error(StatusCode::BAD_REQUEST, "INVALID_COORDS", "Invalid coordinates");
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_COORDS",
+            "Invalid coordinates",
+        );
     }
     let radius = q.radius_m.unwrap_or(15.0).clamp(5.0, 100.0);
 
@@ -194,7 +183,11 @@ pub async fn stage_media(
         Err(r) => return r,
     };
     if !actor.email_verified {
-        return json_error(StatusCode::FORBIDDEN, "EMAIL_UNVERIFIED", "Verified email required");
+        return json_error(
+            StatusCode::FORBIDDEN,
+            "EMAIL_UNVERIFIED",
+            "Verified email required",
+        );
     }
 
     const MAX_BYTES: usize = 10 * 1024 * 1024;
@@ -401,11 +394,7 @@ pub async fn get_media(
         let is_owner = actor.subject == owner_subject;
         let is_op_mfa = actor.role == "operator" && actor.mfa_verified_in_session;
         if !is_owner && !is_op_mfa {
-            return json_error(
-                StatusCode::NOT_FOUND,
-                "NOT_FOUND",
-                "Media not found",
-            );
+            return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Media not found");
         }
     }
 
@@ -450,19 +439,8 @@ pub async fn create_report(
         Ok(a) => a,
         Err(r) => return r,
     };
-    if actor.role != "citizen" {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN_ROLE",
-            "Only citizens may submit reports",
-        );
-    }
-    if !actor.email_verified {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "EMAIL_UNVERIFIED",
-            "Verified email is required before submitting reports",
-        );
+    if let Err(resp) = policy::require_verified_citizen(&actor).map_err(policy_err_response) {
+        return resp;
     }
     let Some(idem_key) = headers
         .get("idempotency-key")
@@ -481,7 +459,11 @@ pub async fn create_report(
     if !(-90.0..=90.0).contains(&input.location.lat)
         || !(-180.0..=180.0).contains(&input.location.lng)
     {
-        return json_error(StatusCode::UNPROCESSABLE_ENTITY, "INVALID_COORDS", "Invalid GPS coordinates");
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_COORDS",
+            "Invalid GPS coordinates",
+        );
     }
     if input.media_ids.is_empty() || input.media_ids.len() > 3 {
         return json_error(
@@ -1096,19 +1078,8 @@ pub async fn analytics_overview(state: Inject<AppState>, headers: HeaderMap) -> 
         Ok(a) => a,
         Err(r) => return r,
     };
-    if actor.role != "observer" && actor.role != "operator" {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "FORBIDDEN_ROLE",
-            "Observer or operator role required",
-        );
-    }
-    if !actor.mfa_verified_in_session {
-        return json_error(
-            StatusCode::FORBIDDEN,
-            "MFA_REQUIRED",
-            "Current session MFA verification required",
-        );
+    if let Err(resp) = policy::require_staff_mfa(&actor).map_err(policy_err_response) {
+        return resp;
     }
 
     let row = sqlx::query(

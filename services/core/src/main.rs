@@ -1,3 +1,4 @@
+mod foundation_handlers;
 mod handlers;
 
 use std::process::ExitCode;
@@ -14,7 +15,15 @@ use crate::handlers::AppState;
 fn api_routes(route: &mut Router) {
     route.prefix("/v1").group(|route| {
         route.get("/health/live", handlers::health_live);
+        route.get("/health/ready", foundation_handlers::health_ready);
+        route.get("/categories", foundation_handlers::list_categories);
+        route.get("/public/summary", foundation_handlers::public_summary);
+        route.get(
+            "/public/incidents",
+            foundation_handlers::list_public_incidents,
+        );
         route.get("/public/incidents/nearby", handlers::nearby_incidents);
+        route.get("/me/context", foundation_handlers::me_context);
         route.post("/media/staged", handlers::stage_media);
         route.get("/media/{id}", handlers::get_media);
         route.post("/reports", handlers::create_report);
@@ -54,7 +63,10 @@ fn main() -> ExitCode {
 
     let state = AppState {
         pool,
-        auth: AuthClient::new(cfg.auth_service_url.clone(), cfg.internal_auth_token.clone()),
+        auth: AuthClient::new(
+            cfg.auth_service_url.clone(),
+            cfg.internal_auth_token.clone(),
+        ),
         s3: S3Client::new(
             cfg.s3_endpoint.clone(),
             cfg.s3_bucket.clone(),
