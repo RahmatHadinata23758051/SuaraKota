@@ -1,22 +1,22 @@
 use std::collections::BTreeMap;
 
 use axum::extract::Query;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
 use laravel::container::Inject;
 use laravel::http::{HeaderMap, IntoResponse, Json, Response, StatusCode};
+use laravel::routing::Params;
 use serde::Deserialize;
 use sqlx::Row;
 use uuid::Uuid;
 
 use suarakota_core::domain::dto::{
     ActorContextDto, ApiCollection, ApiCollectionMeta, ApiMeta, ApiSuccess, PublicCategoryDto,
-    PublicIncidentSummaryDto, PublicLocationDto, PublicSummaryDto,
+    PublicIncidentDetailDto, PublicIncidentSummaryDto, PublicLocationDto, PublicMediaRefDto,
+    PublicSummaryDto, PublicTimelineItemDto, decode_cursor, encode_cursor,
 };
-use suarakota_core::domain::policy::IncidentStatus;
+use suarakota_core::domain::policy::{self, IncidentStatus};
 
-use crate::handlers::{AppState, authenticate, json_error};
+use crate::handlers::{AppState, authenticate, json_error, policy_err_response};
 
 fn ok_meta() -> ApiMeta {
     ApiMeta {
@@ -134,20 +134,9 @@ pub async fn public_summary(state: Inject<AppState>) -> Response {
 pub struct PublicIncidentsQuery {
     pub category: Option<String>,
     pub status: Option<String>,
+    pub bbox: Option<String>,
     pub limit: Option<i64>,
     pub cursor: Option<String>,
-}
-
-fn decode_cursor(raw: &str) -> Option<(String, Uuid)> {
-    let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;
-    let decoded = String::from_utf8(bytes).ok()?;
-    let (ts, id_str) = decoded.split_once('|')?;
-    let id = Uuid::parse_str(id_str).ok()?;
-    Some((ts.to_owned(), id))
-}
-
-fn encode_cursor(ts_micros: &str, id: Uuid) -> String {
-    URL_SAFE_NO_PAD.encode(format!("{ts_micros}|{id}").as_bytes())
 }
 
 pub async fn list_public_incidents(
@@ -180,6 +169,19 @@ pub async fn list_public_incidents(
             }
         }
     }
+
+    let bbox_bounds = match q.bbox.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => match policy::parse_bbox(raw) {
+            Ok(b) => Some(b),
+            Err(err) => return policy_err_response(err),
+        },
+        _ => None,
+    };
+
+    let (min_lng, min_lat, max_lng, max_lat) = match bbox_bounds {
+        Some((a, b, c, d)) => (Some(a), Some(b), Some(c), Some(d)),
+        None => (None, None, None, None),
+    };
 
     let cursor_parts = match q.cursor.as_deref() {
         Some(raw) if !raw.is_empty() => match decode_cursor(raw) {
@@ -231,14 +233,25 @@ pub async fn list_public_incidents(
               $3::text IS NULL
               OR (i.created_at, i.id) < ($3::timestamptz, $4::uuid)
           )
+          AND (
+              $5::double precision IS NULL
+              OR ST_Intersects(
+                  COALESCE(i.public_location, i.location)::geometry,
+                  ST_MakeEnvelope($5, $6, $7, $8, 4326)
+              )
+          )
         ORDER BY i.created_at DESC, i.id DESC
-        LIMIT $5
+        LIMIT $9
         "#,
     )
     .bind(q.category.as_deref())
     .bind(q.status.as_deref())
     .bind(cursor_ts.as_deref())
     .bind(cursor_id)
+    .bind(min_lng)
+    .bind(min_lat)
+    .bind(max_lng)
+    .bind(max_lat)
     .bind(limit + 1)
     .fetch_all(&state.pool)
     .await;
@@ -294,6 +307,152 @@ pub async fn list_public_incidents(
             format!("Failed to list public incidents: {e}"),
         ),
     }
+}
+
+pub async fn get_public_incident_detail(
+    state: Inject<AppState>,
+    Params(public_ref): Params<String>,
+) -> Response {
+    let row = sqlx::query(
+        r#"
+        SELECT
+            i.id,
+            i.public_ref,
+            c.code AS category,
+            COALESCE(i.public_title, c.label) AS title,
+            ST_Y(COALESCE(i.public_location, i.location)::geometry) AS lat,
+            ST_X(COALESCE(i.public_location, i.location)::geometry) AS lng,
+            i.status,
+            to_char(i.published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS published_at,
+            to_char(COALESCE(i.published_at, i.updated_at, i.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS fallback_update_at,
+            COALESCE(
+                (SELECT count(DISTINCT r.citizen_id)
+                 FROM app.reports r
+                 WHERE r.incident_id = i.id
+                   AND r.cycle = i.cycle
+                   AND r.review_state = 'accepted'),
+                0
+            )::bigint AS community_count
+        FROM app.incidents i
+        INNER JOIN app.categories c ON c.id = i.category_id
+        WHERE i.public_ref = $1
+          AND i.visibility = 'published'
+          AND i.status IN ('verified', 'in_progress', 'resolved')
+        "#,
+    )
+    .bind(public_ref.trim())
+    .fetch_optional(&state.pool)
+    .await;
+
+    let inc_row = match row {
+        Ok(Some(r)) => r,
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Incident not found"),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to load incident detail: {e}"),
+            );
+        }
+    };
+
+    let incident_id: Uuid = inc_row.get("id");
+
+    let timeline_rows = sqlx::query(
+        r#"
+        SELECT
+            status_snapshot AS status,
+            summary,
+            to_char(published_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS published_at
+        FROM app.public_updates
+        WHERE incident_id = $1
+          AND revoked_at IS NULL
+        ORDER BY app.public_updates.published_at ASC
+        "#,
+    )
+    .bind(incident_id)
+    .fetch_all(&state.pool)
+    .await;
+
+    let timeline: Vec<PublicTimelineItemDto> = match timeline_rows {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|r| PublicTimelineItemDto {
+                status: r.get("status"),
+                summary: r.get("summary"),
+                published_at: r.get("published_at"),
+            })
+            .collect(),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to load public timeline: {e}"),
+            );
+        }
+    };
+
+    let media_rows = sqlx::query(
+        r#"
+        SELECT DISTINCT m.id, m.kind, m.created_at
+        FROM app.media m
+        LEFT JOIN app.reports r ON r.id = m.report_id
+        WHERE m.moderation_state = 'approved'
+          AND (
+              m.incident_id = $1
+              OR (r.incident_id = $1 AND r.review_state = 'accepted')
+          )
+        ORDER BY m.created_at ASC
+        "#,
+    )
+    .bind(incident_id)
+    .fetch_all(&state.pool)
+    .await;
+
+    let media: Vec<PublicMediaRefDto> = match media_rows {
+        Ok(rows) => rows
+            .into_iter()
+            .map(|r| PublicMediaRefDto {
+                id: r.get("id"),
+                kind: r.get("kind"),
+            })
+            .collect(),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to load public media: {e}"),
+            );
+        }
+    };
+
+    let last_update_at = timeline
+        .last()
+        .map(|t| t.published_at.clone())
+        .unwrap_or_else(|| inc_row.get("fallback_update_at"));
+
+    (
+        StatusCode::OK,
+        Json(ApiSuccess {
+            data: PublicIncidentDetailDto {
+                public_ref: inc_row.get("public_ref"),
+                category: inc_row.get("category"),
+                title: inc_row.get("title"),
+                location: PublicLocationDto {
+                    lat: inc_row.get("lat"),
+                    lng: inc_row.get("lng"),
+                },
+                status: inc_row.get("status"),
+                published_at: inc_row.get("published_at"),
+                last_update_at,
+                community_count: inc_row.get("community_count"),
+                timeline,
+                media,
+            },
+            meta: ok_meta(),
+        }),
+    )
+        .into_response()
 }
 
 pub async fn me_context(state: Inject<AppState>, headers: HeaderMap) -> Response {
