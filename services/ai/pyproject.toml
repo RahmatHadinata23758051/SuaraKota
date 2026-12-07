@@ -1,0 +1,21 @@
+[project]
+name = "suarakota-ai"
+version = "0.1.0"
+description = "SuaraKota M0 Python FastAPI + ONNX Runtime CPU inference PoC"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.36.0",
+    "fastapi>=0.115.6",
+    "numpy>=2.2.0",
+    "onnx>=1.17.0",
+    "onnxruntime>=1.20.1",
+    "pillow>=11.1.0",
+    "pydantic>=2.10.4",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=8.3.4",
+]
