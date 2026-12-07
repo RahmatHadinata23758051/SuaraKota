@@ -85,7 +85,10 @@ async fn process_one_job(pool: &PgPool, http: &Client, cfg: &CoreConfig) -> Resu
         .and_then(|s| Uuid::parse_str(s).ok())
         .ok_or_else(|| "Missing incident_id in payload".to_string())?;
 
-    let ai_url = format!("{}/internal/inference", cfg.ai_service_url.trim_end_matches('/'));
+    let ai_url = format!(
+        "{}/internal/inference",
+        cfg.ai_service_url.trim_end_matches('/')
+    );
     let infer_res = http
         .post(&ai_url)
         .header("x-internal-service-token", &cfg.internal_ai_token)
@@ -181,11 +184,20 @@ async fn process_one_job(pool: &PgPool, http: &Client, cfg: &CoreConfig) -> Resu
         }
         Ok(resp) => {
             let err_code = format!("AI_HTTP_{}", resp.status().as_u16());
-            mark_retry_or_fail(pool, job_id, lease_token, attempts, max_attempts, &err_code).await?;
+            mark_retry_or_fail(pool, job_id, lease_token, attempts, max_attempts, &err_code)
+                .await?;
             Ok(true)
         }
         Err(_) => {
-            mark_retry_or_fail(pool, job_id, lease_token, attempts, max_attempts, "AI_TRANSPORT_ERROR").await?;
+            mark_retry_or_fail(
+                pool,
+                job_id,
+                lease_token,
+                attempts,
+                max_attempts,
+                "AI_TRANSPORT_ERROR",
+            )
+            .await?;
             Ok(true)
         }
     }
@@ -246,9 +258,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&cfg.database_worker_url)
         .await?;
 
-    let http = Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()?;
+    let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
 
     if once {
         let processed = process_one_job(&pool, &http, &cfg).await?;
@@ -256,7 +266,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    println!("SuaraKota outbox worker running against {}", cfg.ai_service_url);
+    println!(
+        "SuaraKota outbox worker running against {}",
+        cfg.ai_service_url
+    );
     loop {
         match process_one_job(&pool, &http, &cfg).await {
             Ok(true) => continue,

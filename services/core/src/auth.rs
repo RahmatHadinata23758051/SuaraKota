@@ -134,9 +134,15 @@ impl AuthClient {
             })
     }
 
-    pub async fn authenticate_bearer(&self, auth_header: Option<&str>) -> Result<VerifiedActor, AuthError> {
+    pub async fn authenticate_bearer(
+        &self,
+        auth_header: Option<&str>,
+    ) -> Result<VerifiedActor, AuthError> {
         let raw_token = auth_header
-            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+            .and_then(|v| {
+                v.strip_prefix("Bearer ")
+                    .or_else(|| v.strip_prefix("bearer "))
+            })
             .map(str::trim)
             .filter(|v| !v.is_empty())
             .ok_or_else(|| AuthError {
@@ -175,11 +181,12 @@ impl AuthClient {
         validation.set_audience(&["suarakota-core"]);
         validation.validate_exp = true;
 
-        let token_data = decode::<JwtClaims>(raw_token, &decoding_key, &validation).map_err(|_| AuthError {
-            status: StatusCode::UNAUTHORIZED,
-            code: "INVALID_TOKEN",
-            message: "Token signature, issuer, audience, or expiry invalid".into(),
-        })?;
+        let token_data =
+            decode::<JwtClaims>(raw_token, &decoding_key, &validation).map_err(|_| AuthError {
+                status: StatusCode::UNAUTHORIZED,
+                code: "INVALID_TOKEN",
+                message: "Token signature, issuer, audience, or expiry invalid".into(),
+            })?;
 
         // Never trust JWT claims alone: perform live session & MFA assurance introspection
         let introspect_url = format!("{}/internal/auth/introspect", self.auth_url);
