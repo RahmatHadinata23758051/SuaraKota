@@ -1,31 +1,39 @@
 import crypto from "node:crypto";
 import { auth, authPool } from "../auth.js";
+import { isAllowedAppRole, parseCliArgs } from "../security.js";
 
-type AppRole = "citizen" | "operator" | "observer";
-
-function parseArgs(argv: string[]): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg.startsWith("--")) {
-      const key = arg.slice(2);
-      const val = argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "true";
-      out[key] = val;
-    }
-  }
-  return out;
+async function recordAuthAudit(params: {
+  action: string;
+  targetUserId: string | null;
+  targetRole: string | null;
+  reason?: string;
+  correlationId: string;
+}): Promise<void> {
+  await authPool.query(
+    `INSERT INTO auth.auth_audit_events (
+       action, actor_source, target_user_id, target_role, reason, correlation_id
+     ) VALUES ($1, 'cli_provision', $2, $3, $4, $5)`,
+    [
+      params.action,
+      params.targetUserId,
+      params.targetRole,
+      params.reason ?? null,
+      params.correlationId,
+    ]
+  );
 }
 
 async function createStaffAccount(args: Record<string, string>): Promise<void> {
   const email = args.email;
   const name = args.name;
   const phone = args.phone;
-  const role = args.role as AppRole;
+  const role = args.role;
   const password = args.password;
+  const reason = args.reason ?? "cli_account_creation";
 
-  if (!email || !name || !phone || !password || !["operator", "observer", "citizen"].includes(role)) {
+  if (!email || !name || !phone || !password || !isAllowedAppRole(role)) {
     throw new Error(
-      "Usage: provision.ts --action create --email <email> --name <name> --phone <phone> --role <operator|observer|citizen> --password <min8>"
+      "Usage: provision.ts --action create --email <email> --name <name> --phone <phone> --role <operator|observer|citizen> --password <min8> [--reason <text>]"
     );
   }
 
@@ -49,6 +57,15 @@ async function createStaffAccount(args: Record<string, string>): Promise<void> {
     [role, res.user.id]
   );
 
+  const correlationId = crypto.randomUUID();
+  await recordAuthAudit({
+    action: "provision_create",
+    targetUserId: res.user.id,
+    targetRole: role,
+    reason,
+    correlationId,
+  });
+
   console.log(
     JSON.stringify({
       action: "create",
@@ -57,31 +74,54 @@ async function createStaffAccount(args: Record<string, string>): Promise<void> {
       role,
       email_verified: true,
       is_active: true,
+      audit_correlation: correlationId,
     })
   );
 }
 
 async function setRole(args: Record<string, string>): Promise<void> {
   const email = args.email;
-  const role = args.role as AppRole;
-  if (!email || !["operator", "observer", "citizen"].includes(role)) {
-    throw new Error("Usage: provision.ts --action set-role --email <email> --role <citizen|operator|observer>");
+  const role = args.role;
+  const reason = args.reason ?? "cli_role_update";
+  if (!email || !isAllowedAppRole(role)) {
+    throw new Error(
+      "Usage: provision.ts --action set-role --email <email> --role <citizen|operator|observer> [--reason <text>]"
+    );
   }
   const updated = await authPool.query<{ id: string }>(
     `UPDATE auth."user" SET role = $1, "updatedAt" = NOW() WHERE email = $2 RETURNING id`,
     [role, email]
   );
   if (updated.rowCount === 0) throw new Error(`User not found: ${email}`);
-  console.log(JSON.stringify({ action: "set-role", user_id: updated.rows[0].id, email, role }));
+
+  const correlationId = crypto.randomUUID();
+  await recordAuthAudit({
+    action: "provision_set_role",
+    targetUserId: updated.rows[0].id,
+    targetRole: role,
+    reason,
+    correlationId,
+  });
+
+  console.log(
+    JSON.stringify({
+      action: "set-role",
+      user_id: updated.rows[0].id,
+      email,
+      role,
+      audit_correlation: correlationId,
+    })
+  );
 }
 
 async function deactivateUser(args: Record<string, string>): Promise<void> {
   const email = args.email;
+  const reason = args.reason ?? "cli_deactivation";
   if (!email) {
-    throw new Error("Usage: provision.ts --action deactivate --email <email>");
+    throw new Error("Usage: provision.ts --action deactivate --email <email> [--reason <text>]");
   }
-  const updated = await authPool.query<{ id: string }>(
-    `UPDATE auth."user" SET "isActive" = false, "updatedAt" = NOW() WHERE email = $1 RETURNING id`,
+  const updated = await authPool.query<{ id: string; role: string }>(
+    `UPDATE auth."user" SET "isActive" = false, "updatedAt" = NOW() WHERE email = $1 RETURNING id, role`,
     [email]
   );
   if (updated.rowCount === 0) throw new Error(`User not found: ${email}`);
@@ -96,6 +136,15 @@ async function deactivateUser(args: Record<string, string>): Promise<void> {
     [userId]
   );
 
+  const correlationId = crypto.randomUUID();
+  await recordAuthAudit({
+    action: "provision_deactivate",
+    targetUserId: userId,
+    targetRole: updated.rows[0].role,
+    reason,
+    correlationId,
+  });
+
   console.log(
     JSON.stringify({
       action: "deactivate",
@@ -103,13 +152,30 @@ async function deactivateUser(args: Record<string, string>): Promise<void> {
       email,
       revoked_sessions: delSessions.rowCount ?? 0,
       revoked_mfa_assurances: delMfa.rowCount ?? 0,
-      audit_correlation: crypto.randomUUID(),
+      audit_correlation: correlationId,
     })
   );
 }
 
+async function listAccounts(): Promise<void> {
+  const res = await authPool.query<{
+    id: string;
+    role: string;
+    emailVerified: boolean;
+    isActive: boolean;
+    twoFactorEnabled: boolean | null;
+    createdAt: Date;
+  }>(
+    `SELECT id, role, "emailVerified", "isActive", "twoFactorEnabled", "createdAt"
+     FROM auth."user"
+     ORDER BY "createdAt" DESC
+     LIMIT 100`
+  );
+  console.log(JSON.stringify({ action: "list", count: res.rows.length, accounts: res.rows }));
+}
+
 async function main(): Promise<void> {
-  const args = parseArgs(process.argv.slice(2));
+  const args = parseCliArgs(process.argv.slice(2));
   const action = args.action;
   if (action === "create") {
     await createStaffAccount(args);
@@ -117,8 +183,10 @@ async function main(): Promise<void> {
     await setRole(args);
   } else if (action === "deactivate") {
     await deactivateUser(args);
+  } else if (action === "list") {
+    await listAccounts();
   } else {
-    throw new Error("Unknown --action. Expected create | set-role | deactivate");
+    throw new Error("Unknown --action. Expected create | set-role | deactivate | list");
   }
 }
 

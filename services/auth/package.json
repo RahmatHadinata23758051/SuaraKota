@@ -7,7 +7,8 @@
     "dev": "tsx src/server.ts",
     "start": "tsx src/server.ts",
     "provision": "tsx src/cli/provision.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/__tests__/security.test.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.0",
