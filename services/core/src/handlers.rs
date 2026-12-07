@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Cursor;
 
 use axum::body::Body;
@@ -52,7 +53,7 @@ fn auth_err_response(err: AuthError) -> Response {
     json_error(err.status, err.code, err.message)
 }
 
-fn policy_err_response(err: PolicyError) -> Response {
+pub(crate) fn policy_err_response(err: PolicyError) -> Response {
     json_error(err.status, err.code, err.message)
 }
 
@@ -103,16 +104,22 @@ pub async fn nearby_incidents(state: Inject<AppState>, Query(q): Query<NearbyQue
             c.code AS category,
             COALESCE(i.public_title, c.label) AS title,
             i.status,
-            ST_Y(i.location::geometry) AS lat,
-            ST_X(i.location::geometry) AS lng,
-            ST_Distance(i.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography) AS distance_m,
+            ST_Y(COALESCE(i.public_location, i.location)::geometry) AS lat,
+            ST_X(COALESCE(i.public_location, i.location)::geometry) AS lng,
+            ST_Distance(
+                COALESCE(i.public_location, i.location),
+                ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography
+            ) AS distance_m,
             to_char(i.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM app.incidents i
         INNER JOIN app.categories c ON c.id = i.category_id
         WHERE c.code = $3
           AND i.visibility = 'published'
           AND i.status IN ('verified', 'in_progress')
-          AND ST_DWithin(i.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $4)
+          AND (
+              (i.public_location IS NULL AND ST_DWithin(i.location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $4))
+              OR (i.public_location IS NOT NULL AND ST_DWithin(i.public_location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $4))
+          )
         ORDER BY distance_m ASC, i.id ASC
         LIMIT 20
         "#,
@@ -238,6 +245,35 @@ pub async fn stage_media(
         );
     };
 
+    let dim_reader = match ImageReader::new(Cursor::new(&raw_bytes)).with_guessed_format() {
+        Ok(r) => r,
+        Err(_) => {
+            return json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA",
+                "Unrecognized image stream",
+            );
+        }
+    };
+
+    let (pre_w, pre_h) = match dim_reader.into_dimensions() {
+        Ok(dims) => dims,
+        Err(_) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "CORRUPT_IMAGE",
+                "Failed to read image dimensions",
+            );
+        }
+    };
+    if pre_w == 0 || pre_h == 0 || (pre_w as u64) * (pre_h as u64) > MAX_PIXELS {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "IMAGE_TOO_LARGE",
+            "Image exceeds 20 megapixels",
+        );
+    }
+
     let reader = match ImageReader::new(Cursor::new(&raw_bytes)).with_guessed_format() {
         Ok(r) => r,
         Err(_) => {
@@ -262,7 +298,7 @@ pub async fn stage_media(
 
     let width = decoded.width();
     let height = decoded.height();
-    if (width as u64) * (height as u64) > MAX_PIXELS {
+    if width == 0 || height == 0 || (width as u64) * (height as u64) > MAX_PIXELS {
         return json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "IMAGE_TOO_LARGE",
@@ -312,9 +348,10 @@ pub async fn stage_media(
     let inserted = sqlx::query(
         r#"
         INSERT INTO app.media
-            (id, owner_subject, raw_storage_key, derivative_storage_key, raw_sha256, derivative_sha256, mime, bytes, width, height, state, moderation_state)
+            (id, owner_subject, raw_storage_key, derivative_storage_key, raw_sha256, derivative_sha256, mime, bytes, width, height, state, moderation_state, expires_at)
         VALUES
-            ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'staged', 'pending')
+            ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'staged', 'pending', now() + interval '1 hour')
+        RETURNING to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS expires_at
         "#,
     )
     .bind(media_id)
@@ -327,16 +364,19 @@ pub async fn stage_media(
     .bind(raw_bytes.len() as i64)
     .bind(width as i32)
     .bind(height as i32)
-    .execute(&state.pool)
+    .fetch_one(&state.pool)
     .await;
 
-    if let Err(e) = inserted {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DB_ERROR",
-            format!("Failed to persist media metadata: {e}"),
-        );
-    }
+    let expires_at: String = match inserted {
+        Ok(row) => row.get("expires_at"),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to persist media metadata: {e}"),
+            );
+        }
+    };
 
     (
         StatusCode::CREATED,
@@ -346,7 +386,8 @@ pub async fn stage_media(
                 "sha256": raw_sha256,
                 "derivative_sha256": derivative_sha256,
                 "width": width,
-                "height": height
+                "height": height,
+                "expires_at": expires_at
             },
             "meta": { "request_id": Uuid::new_v4().to_string() }
         })),
@@ -420,6 +461,8 @@ pub struct LocationInput {
     pub lat: f64,
     pub lng: f64,
     pub accuracy_m: Option<f64>,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -428,6 +471,8 @@ pub struct CreateReportInput {
     pub location: LocationInput,
     pub media_ids: Vec<Uuid>,
     pub description: Option<String>,
+    #[serde(default)]
+    pub existing_incident_ref: Option<String>,
 }
 
 pub async fn create_report(
@@ -456,20 +501,36 @@ pub async fn create_report(
         );
     };
 
-    if !(-90.0..=90.0).contains(&input.location.lat)
-        || !(-180.0..=180.0).contains(&input.location.lng)
+    if let Err(err) = policy::validate_coordinates(input.location.lat, input.location.lng) {
+        return policy_err_response(err);
+    }
+    if let Some(acc) = input.location.accuracy_m
+        && (!acc.is_finite() || acc < 0.0)
     {
         return json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_COORDS",
-            "Invalid GPS coordinates",
+            "INVALID_ACCURACY",
+            "GPS accuracy must be a finite non-negative number",
         );
     }
+    let location_source =
+        match policy::validate_location_source(input.location.source.as_deref().unwrap_or("gps")) {
+            Ok(s) => s,
+            Err(err) => return policy_err_response(err),
+        };
     if input.media_ids.is_empty() || input.media_ids.len() > 3 {
         return json_error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "INVALID_MEDIA",
             "Provide 1 to 3 staged media IDs",
+        );
+    }
+    let unique_media: HashSet<Uuid> = input.media_ids.iter().copied().collect();
+    if unique_media.len() != input.media_ids.len() {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DUPLICATE_MEDIA_ID",
+            "Duplicate media IDs are not allowed in a single report",
         );
     }
     if let Some(desc) = &input.description
@@ -563,37 +624,56 @@ pub async fn create_report(
     };
 
     let primary_media_id = input.media_ids[0];
-    let media_row = sqlx::query(
+    let media_rows = sqlx::query(
         r#"
-        SELECT id, owner_subject, state, raw_storage_key, raw_sha256
+        SELECT id, owner_subject, state, raw_storage_key, raw_sha256,
+               (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired
         FROM app.media
-        WHERE id = $1
+        WHERE id = ANY($1)
+        ORDER BY id ASC
         FOR UPDATE
         "#,
     )
-    .bind(primary_media_id)
-    .fetch_optional(&mut *tx)
+    .bind(&input.media_ids)
+    .fetch_all(&mut *tx)
     .await;
 
-    let (raw_storage_key, raw_sha256): (String, String) = match media_row {
-        Ok(Some(r)) => {
-            let owner: String = r.get("owner_subject");
-            let mstate: String = r.get("state");
-            if owner != actor.subject || mstate != "staged" {
+    let (raw_storage_key, raw_sha256): (String, String) = match media_rows {
+        Ok(rows) => {
+            if rows.len() != input.media_ids.len() {
                 return json_error(
-                    StatusCode::CONFLICT,
-                    "INVALID_MEDIA_STATE",
-                    "Media does not belong to caller or is not staged",
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "MEDIA_NOT_FOUND",
+                    "One or more staged media IDs were not found",
                 );
             }
-            (r.get("raw_storage_key"), r.get("raw_sha256"))
-        }
-        Ok(None) => {
-            return json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "MEDIA_NOT_FOUND",
-                "Staged media not found",
-            );
+            let mut primary_pair: Option<(String, String)> = None;
+            for r in rows {
+                let mid: Uuid = r.get("id");
+                let owner: String = r.get("owner_subject");
+                let mstate: String = r.get("state");
+                let is_expired: bool = r.get("is_expired");
+                if owner != actor.subject || mstate != "staged" || is_expired {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "INVALID_MEDIA_STATE",
+                        "Media does not belong to caller, is already committed, or has expired",
+                    );
+                }
+                if mid == primary_media_id {
+                    primary_pair = Some((r.get("raw_storage_key"), r.get("raw_sha256")));
+                }
+            }
+            match primary_pair {
+                Some(pair) => pair,
+                None => {
+                    return json_error(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        "MEDIA_NOT_FOUND",
+                        "Primary staged media not found",
+                    );
+                }
+            }
         }
         Err(e) => {
             return json_error(
@@ -604,47 +684,134 @@ pub async fn create_report(
         }
     };
 
-    let incident_id = Uuid::new_v4();
     let report_id = Uuid::new_v4();
-    let short = &incident_id.to_string()[..8].to_uppercase();
-    let public_ref = format!("SK-{short}");
-    let report_ref = format!("RPT-{short}");
+    let report_short = &report_id.to_string()[..8].to_uppercase();
+    let report_ref = format!("RPT-{report_short}");
+    let correlation_id = Uuid::new_v4();
 
-    if let Err(e) = sqlx::query(
-        r#"
-        INSERT INTO app.incidents (id, public_ref, category_id, location, status, visibility)
-        VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, 'submitted', 'private')
-        "#,
-    )
-    .bind(incident_id)
-    .bind(&public_ref)
-    .bind(category_id)
-    .bind(input.location.lng)
-    .bind(input.location.lat)
-    .execute(&mut *tx)
-    .await
+    let existing_ref_opt = input
+        .existing_incident_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (incident_id, public_ref, incident_status, cycle, linked_existing) = if let Some(ref_code) =
+        existing_ref_opt
     {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DB_ERROR",
-            format!("Failed to insert incident: {e}"),
-        );
-    }
+        let target_row = sqlx::query(
+            r#"
+            SELECT id, public_ref, category_id, status, visibility, cycle
+            FROM app.incidents
+            WHERE public_ref = $1
+            FOR UPDATE
+            "#,
+        )
+        .bind(ref_code)
+        .fetch_optional(&mut *tx)
+        .await;
+
+        match target_row {
+            Ok(Some(row)) => {
+                let target_cat_id: Uuid = row.get("category_id");
+                let status: String = row.get("status");
+                let visibility: String = row.get("visibility");
+                if visibility != "published"
+                    || !matches!(status.as_str(), "verified" | "in_progress")
+                    || target_cat_id != category_id
+                {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "TARGET_INCIDENT_INELIGIBLE",
+                        "Insiden tujuan sudah tidak dapat dikonfirmasi. Silakan pilih ulang atau buat laporan baru.",
+                    );
+                }
+                (
+                    row.get::<Uuid, _>("id"),
+                    row.get::<String, _>("public_ref"),
+                    status,
+                    row.get::<i32, _>("cycle"),
+                    true,
+                )
+            }
+            Ok(None) => {
+                return json_error(
+                    StatusCode::CONFLICT,
+                    "TARGET_INCIDENT_INELIGIBLE",
+                    "Insiden tujuan tidak ditemukan atau tidak tersedia untuk konfirmasi.",
+                );
+            }
+            Err(e) => {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DB_ERROR",
+                    format!("Target incident lookup failed: {e}"),
+                );
+            }
+        }
+    } else {
+        let inc_id = Uuid::new_v4();
+        let short = &inc_id.to_string()[..8].to_uppercase();
+        let pub_ref = format!("SK-{short}");
+
+        if let Err(e) = sqlx::query(
+            r#"
+            INSERT INTO app.incidents (id, public_ref, category_id, location, status, visibility)
+            VALUES ($1, $2, $3, ST_SetSRID(ST_MakePoint($4, $5), 4326)::geography, 'submitted', 'private')
+            "#,
+        )
+        .bind(inc_id)
+        .bind(&pub_ref)
+        .bind(category_id)
+        .bind(input.location.lng)
+        .bind(input.location.lat)
+        .execute(&mut *tx)
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to insert incident: {e}"),
+            );
+        }
+
+        if let Err(e) = sqlx::query(
+            r#"
+            INSERT INTO app.status_events (incident_id, cycle, from_status, to_status, actor_subject, correlation_id)
+            VALUES ($1, 1, NULL, 'submitted', $2, $3)
+            "#,
+        )
+        .bind(inc_id)
+        .bind(&actor.subject)
+        .bind(correlation_id)
+        .execute(&mut *tx)
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to insert initial status event: {e}"),
+            );
+        }
+
+        (inc_id, pub_ref, "submitted".to_string(), 1_i32, false)
+    };
 
     if let Err(e) = sqlx::query(
         r#"
-        INSERT INTO app.reports (id, reference, incident_id, citizen_id, category_id, location, gps_accuracy_m, description)
-        VALUES ($1, $2, $3, $4, $5, ST_SetSRID(ST_MakePoint($6, $7), 4326)::geography, $8, $9)
+        INSERT INTO app.reports (id, reference, incident_id, citizen_id, cycle, category_id, location, gps_accuracy_m, location_source, description)
+        VALUES ($1, $2, $3, $4, $5, $6, ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography, $9, $10, $11)
         "#,
     )
     .bind(report_id)
     .bind(&report_ref)
     .bind(incident_id)
     .bind(&actor.subject)
+    .bind(cycle)
     .bind(category_id)
     .bind(input.location.lng)
     .bind(input.location.lat)
     .bind(input.location.accuracy_m)
+    .bind(location_source)
     .bind(&input.description)
     .execute(&mut *tx)
     .await
@@ -659,7 +826,7 @@ pub async fn create_report(
     if let Err(e) = sqlx::query(
         r#"
         UPDATE app.media
-        SET state = 'committed', report_id = $1
+        SET state = 'committed', report_id = $1, updated_at = now()
         WHERE id = ANY($2) AND owner_subject = $3 AND state = 'staged'
         "#,
     )
@@ -715,14 +882,20 @@ pub async fn create_report(
 
     if let Err(e) = sqlx::query(
         r#"
-        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff)
-        VALUES ($1, $2, 'report.submitted', 'report', $3, $4)
+        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff, correlation_id)
+        VALUES ($1, $2, 'report.submitted', 'report', $3, $4, $5)
         "#,
     )
     .bind(&actor.subject)
     .bind(&actor.role)
     .bind(report_id)
-    .bind(serde_json::json!({ "incident_id": incident_id, "category": input.category }))
+    .bind(serde_json::json!({
+        "incident_id": incident_id,
+        "category": input.category,
+        "linked_existing": linked_existing,
+        "location_source": location_source,
+    }))
+    .bind(correlation_id)
     .execute(&mut *tx)
     .await
     {
@@ -740,11 +913,12 @@ pub async fn create_report(
             "incident_id": incident_id,
             "public_ref": public_ref,
             "report_state": "pending",
-            "incident_status": "submitted",
+            "incident_status": incident_status,
+            "linked_existing": linked_existing,
             "ai_job_status": ai_status,
             "job_id": job_id
         },
-        "meta": { "request_id": Uuid::new_v4().to_string() }
+        "meta": { "request_id": correlation_id.to_string() }
     });
 
     if let Err(e) = sqlx::query(
