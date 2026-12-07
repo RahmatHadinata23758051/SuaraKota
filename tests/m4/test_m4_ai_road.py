@@ -16,6 +16,7 @@ import urllib.parse
 import uuid
 
 import httpx
+import pytest
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 CORE_DIR = ROOT_DIR / "services" / "core"
@@ -29,6 +30,7 @@ MAILPIT_URL = "http://127.0.0.1:8025"
 WORKER_BIN = CORE_DIR / "target" / "debug" / "suarakota-worker.exe"
 REGISTER_MODEL_BIN = CORE_DIR / "target" / "debug" / "suarakota-register-model.exe"
 ROAD_FIXTURE_META = AI_FIXTURES_DIR / "road_seg_fixture_meta.json"
+REAL_PDD_META = ROOT_DIR / "services" / "ai" / "models" / "road_damage" / "road-pdd2026-v1" / "metadata.json"
 
 
 def _load_env_var(name: str, default: str = "") -> str:
@@ -69,8 +71,8 @@ def psql_exec(sql: str, user: str = "postgres") -> subprocess.CompletedProcess[s
     )
 
 
-def register_model(activate: bool = False, deactivate: bool = False) -> dict:
-    cmd = [str(REGISTER_MODEL_BIN), "--metadata", str(ROAD_FIXTURE_META)]
+def register_model(meta_path: Path = ROAD_FIXTURE_META, activate: bool = False, deactivate: bool = False) -> dict:
+    cmd = [str(REGISTER_MODEL_BIN), "--metadata", str(meta_path)]
     if activate:
         cmd.append("--activate")
     if deactivate:
@@ -258,6 +260,79 @@ def test_m4_register_activate_road_model_and_e2e_vsi_scoring() -> None:
         register_model(deactivate=True)
 
 
+def test_m4_real_pdd2026_model_registration_and_e2e() -> None:
+    """Register + activate Colab-trained road-pdd2026-v1 ONNX, run real CPU inference via worker, verify DB/ops/public boundary."""
+    if not REAL_PDD_META.exists():
+        pytest.skip("Real Colab road-pdd2026-v1 artifact not present locally")
+
+    uid = uuid.uuid4().hex[:8]
+    reg_res = register_model(meta_path=REAL_PDD_META, activate=True)
+    assert reg_res["version"] == "road-pdd2026-v1"
+    assert reg_res["license_status"] == "non_commercial_only"
+    assert reg_res["active"] is True
+
+    token = _load_env_var("INTERNAL_AI_SERVICE_TOKEN", "dev_only_internal_ai_token_change_me")
+    models_resp = httpx.get(
+        f"{AI_DIRECT_URL}/internal/models",
+        headers={"x-internal-service-token": token},
+        timeout=10.0,
+    )
+    assert models_resp.status_code == 200
+    assert any(
+        m["model_version"] == "road-pdd2026-v1" and m["artifact_present"]
+        for m in models_resp.json()["models"]
+    )
+
+    try:
+        op_email = f"m4realop-{uid}@suarakota.local"
+        provision_cli("--email", op_email, "--password", "StrongPass!23", "--name", "Op M4 Real", "--role", "operator")
+        op_client, op_tok = enroll_and_login_staff_mfa(op_email, "StrongPass!23")
+
+        cit_client, cit_tok = register_citizen(f"m4realcit-{uid}@suarakota.local", "CitizenPass!23")
+        created = submit_road_report(
+            cit_tok,
+            AI_FIXTURES_DIR / "synthetic_road_pothole_valid.png",
+            lat=-6.4400 + (int(uid[:2], 16) % 20) * 0.001,
+            lng=106.7100 + (int(uid[2:4], 16) % 20) * 0.001,
+        )
+        job_id = created["job_id"]
+        inc_id = created["incident_id"]
+        pub_ref = created["public_ref"]
+
+        assert run_worker_until_job(job_id) == "succeeded"
+
+        asm = json.loads(
+            psql_exec(
+                f"SELECT json_build_object('model_version', model_version, 'model_version_id', model_version_id, 'status', status, 'visual_score', visual_score, 'features', features) "
+                f"FROM app.assessments WHERE job_id = '{job_id}';"
+            ).stdout.strip()
+        )
+        assert asm["model_version"] == "road-pdd2026-v1"
+        assert asm["model_version_id"] is not None
+        assert asm["status"] == "succeeded"
+        assert 0.0 < float(asm["visual_score"]) <= 100.0
+        assert asm["features"]["scoring_version"] == "vsi_road_v1"
+
+        hist_count = int(psql_exec(f"SELECT count(*) FROM app.score_history WHERE incident_id = '{inc_id}';").stdout.strip())
+        assert hist_count >= 1
+
+        detail = httpx.get(
+            f"{CADDY_URL}/api/v1/ops/incidents/{inc_id}",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            timeout=10.0,
+        )
+        assert detail.status_code == 200
+        assert detail.json()["data"]["assessments"][0]["model_version"] == "road-pdd2026-v1"
+
+        pub = httpx.get(f"{CADDY_URL}/api/v1/public/incidents/{pub_ref}", timeout=10.0)
+        assert pub.status_code == 404
+
+        cit_client.close()
+        op_client.close()
+    finally:
+        register_model(meta_path=REAL_PDD_META, deactivate=True)
+
+
 def test_m4_quality_gates_unable_to_assess_and_null_score_t07() -> None:
     """T07: Dark / missing-ROI / intact-negative images yield unable_to_assess with visual_score NULL (not 0.0)."""
     uid = uuid.uuid4().hex[:8]
@@ -361,3 +436,76 @@ def test_m4_manual_override_preserved_after_road_vsi_t16() -> None:
         op_client.close()
     finally:
         register_model(deactivate=True)
+
+
+def test_m4_real_pdd2026_model_registration_and_e2e() -> None:
+    """Register + activate Colab-trained road-pdd2026-v1 ONNX, run real CPU inference via worker, verify DB/ops/public boundary."""
+    if not REAL_PDD_META.exists():
+        pytest.skip("Real Colab road-pdd2026-v1 artifact not present locally")
+
+    uid = uuid.uuid4().hex[:8]
+    reg_res = register_model(meta_path=REAL_PDD_META, activate=True)
+    assert reg_res["version"] == "road-pdd2026-v1"
+    assert reg_res["license_status"] == "non_commercial_only"
+    assert reg_res["active"] is True
+
+    token = _load_env_var("INTERNAL_AI_SERVICE_TOKEN", "dev_only_internal_ai_token_change_me")
+    models_resp = httpx.get(
+        f"{AI_DIRECT_URL}/internal/models",
+        headers={"x-internal-service-token": token},
+        timeout=10.0,
+    )
+    assert models_resp.status_code == 200
+    assert any(
+        m["model_version"] == "road-pdd2026-v1" and m["artifact_present"]
+        for m in models_resp.json()["models"]
+    )
+
+    try:
+        op_email = f"m4realop-{uid}@suarakota.local"
+        provision_cli("--email", op_email, "--password", "StrongPass!23", "--name", "Op M4 Real", "--role", "operator")
+        op_client, op_tok = enroll_and_login_staff_mfa(op_email, "StrongPass!23")
+
+        cit_client, cit_tok = register_citizen(f"m4realcit-{uid}@suarakota.local", "CitizenPass!23")
+        created = submit_road_report(
+            cit_tok,
+            AI_FIXTURES_DIR / "synthetic_road_pothole_valid.png",
+            lat=-6.4400 + (int(uid[:2], 16) % 20) * 0.001,
+            lng=106.7100 + (int(uid[2:4], 16) % 20) * 0.001,
+        )
+        job_id = created["job_id"]
+        inc_id = created["incident_id"]
+        pub_ref = created["public_ref"]
+
+        assert run_worker_until_job(job_id) == "succeeded"
+
+        asm = json.loads(
+            psql_exec(
+                f"SELECT json_build_object('model_version', model_version, 'model_version_id', model_version_id, 'status', status, 'visual_score', visual_score, 'features', features) "
+                f"FROM app.assessments WHERE job_id = '{job_id}';"
+            ).stdout.strip()
+        )
+        assert asm["model_version"] == "road-pdd2026-v1"
+        assert asm["model_version_id"] is not None
+        assert asm["status"] == "succeeded"
+        assert 0.0 < float(asm["visual_score"]) <= 100.0
+        assert asm["features"]["scoring_version"] == "vsi_road_v1"
+
+        hist_count = int(psql_exec(f"SELECT count(*) FROM app.score_history WHERE incident_id = '{inc_id}';").stdout.strip())
+        assert hist_count >= 1
+
+        detail = httpx.get(
+            f"{CADDY_URL}/api/v1/ops/incidents/{inc_id}",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            timeout=10.0,
+        )
+        assert detail.status_code == 200
+        assert detail.json()["data"]["assessments"][0]["model_version"] == "road-pdd2026-v1"
+
+        pub = httpx.get(f"{CADDY_URL}/api/v1/public/incidents/{pub_ref}", timeout=10.0)
+        assert pub.status_code == 404
+
+        cit_client.close()
+        op_client.close()
+    finally:
+        register_model(meta_path=REAL_PDD_META, deactivate=True)
