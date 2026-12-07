@@ -1,0 +1,44 @@
+{
+  "schema_version": "1.0",
+  "category": "road_damage",
+  "model_version": "road-seg-fixture-v1",
+  "kind": "road_segmentation_onnx",
+  "scoring_version": "vsi_road_v1",
+  "artifact_file": "synthetic_road_seg_v1.onnx",
+  "artifact_digest": "826da0056ae7867eab999d7f2800a4938ce212e067b61be5273af3b28f0f29d0",
+  "input_name": "input",
+  "output_name": "logits",
+  "input_size": [
+    64,
+    64
+  ],
+  "normalization": {
+    "mean": [
+      0.485,
+      0.456,
+      0.406
+    ],
+    "std": [
+      0.229,
+      0.224,
+      0.225
+    ]
+  },
+  "labels": [
+    "background",
+    "depression",
+    "rutting",
+    "upheaval",
+    "pothole",
+    "patching"
+  ],
+  "confidence_threshold": 0.45,
+  "min_component_pixels": 6,
+  "license_status": "commercial_approved",
+  "dataset_lineage": {
+    "id": "synthetic_m4_fixture",
+    "dataset_license": "MIT (synthetic deterministic test fixture)",
+    "commercial_eligibility": true
+  },
+  "parity_max_abs_diff": 0.0
+}
