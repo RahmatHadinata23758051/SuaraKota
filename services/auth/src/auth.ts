@@ -22,7 +22,13 @@ export const auth = betterAuth({
   secret: config.betterAuthSecret,
   baseURL: config.betterAuthUrl,
   basePath: "/api/auth",
-  trustedOrigins: [config.betterAuthUrl, `http://127.0.0.1:${config.port}`],
+  trustedOrigins: [
+    config.betterAuthUrl,
+    `http://127.0.0.1:${config.port}`,
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+    "http://localhost:8088",
+  ],
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: true,

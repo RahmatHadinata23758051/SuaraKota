@@ -1,21 +1,22 @@
 import { serve } from "@hono/node-server";
 import { createJwk } from "better-auth/plugins";
-import crypto from "node:crypto";
 import { Hono } from "hono";
 import { auth, authPool } from "./auth.js";
 import { config } from "./config.js";
+import { constantTimeTokenMatch } from "./security.js";
 
 const app = new Hono();
 
-function constantTimeTokenMatch(provided: string | undefined, expected: string): boolean {
-  if (!provided) return false;
-  const a = Buffer.from(provided, "utf8");
-  const b = Buffer.from(expected, "utf8");
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
-}
-
 app.get("/health/live", (c) => c.json({ status: "ok" }));
+
+app.get("/health/ready", async (c) => {
+  try {
+    await authPool.query("SELECT 1");
+    return c.json({ status: "ready" });
+  } catch {
+    return c.json({ status: "unavailable" }, 503);
+  }
+});
 
 // Better Auth public endpoints (/api/auth/*)
 app.all("/api/auth/*", (c) => auth.handler(c.req.raw));
