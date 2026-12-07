@@ -165,6 +165,20 @@ pub struct CitizenReportDetailDto {
     pub public_timeline: Vec<PublicTimelineItemDto>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CitizenReopenSummaryDto {
+    pub reopen_request_id: Uuid,
+    pub incident_id: Uuid,
+    pub public_ref: String,
+    pub incident_status: String,
+    pub cycle: i32,
+    pub reason: String,
+    pub status: String,
+    pub decision_reason: Option<String>,
+    pub decided_at: Option<String>,
+    pub created_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

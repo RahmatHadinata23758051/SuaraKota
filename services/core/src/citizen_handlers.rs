@@ -1,15 +1,18 @@
+use std::collections::HashSet;
+
 use axum::extract::Query;
 use laravel::container::Inject;
 use laravel::http::{HeaderMap, IntoResponse, Json, Response, StatusCode};
 use laravel::routing::Params;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
 use suarakota_core::domain::dto::{
     ApiCollection, ApiCollectionMeta, ApiMeta, ApiSuccess, CitizenLinkedIncidentDto,
-    CitizenMediaRefDto, CitizenReportDetailDto, CitizenReportLocationDto, CitizenReportSummaryDto,
-    PublicTimelineItemDto, decode_cursor, encode_cursor,
+    CitizenMediaRefDto, CitizenReopenSummaryDto, CitizenReportDetailDto, CitizenReportLocationDto,
+    CitizenReportSummaryDto, PublicTimelineItemDto, decode_cursor, encode_cursor,
 };
 use suarakota_core::domain::policy;
 
@@ -337,4 +340,389 @@ pub async fn get_my_report_detail(
         }),
     )
         .into_response()
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct CreateReopenInput {
+    pub reason: String,
+    pub media_ids: Vec<Uuid>,
+}
+
+pub async fn create_reopen_request(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    Params(public_ref): Params<String>,
+    axum::Json(input): axum::Json<CreateReopenInput>,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(resp) = policy::require_verified_citizen(&actor).map_err(policy_err_response) {
+        return resp;
+    }
+
+    let Some(idem_key) = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "MISSING_IDEMPOTENCY_KEY",
+            "Idempotency-Key header is required",
+        );
+    };
+
+    let reason = input.reason.trim();
+    if reason.is_empty() || reason.len() > 1000 {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_REOPEN_REASON",
+            "Reopen reason must be between 1 and 1000 characters",
+        );
+    }
+    if input.media_ids.is_empty() || input.media_ids.len() > 3 {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_MEDIA",
+            "Provide 1 to 3 fresh staged media IDs",
+        );
+    }
+    let unique_media: HashSet<Uuid> = input.media_ids.iter().copied().collect();
+    if unique_media.len() != input.media_ids.len() {
+        return json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "DUPLICATE_MEDIA_ID",
+            "Duplicate media IDs are not allowed",
+        );
+    }
+
+    let payload_bytes = serde_json::to_vec(&input).unwrap_or_default();
+    let payload_hash = hex::encode(Sha256::digest(&payload_bytes));
+
+    let mut tx = match state.pool.begin().await {
+        Ok(tx) => tx,
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to begin reopen tx: {e}"),
+            );
+        }
+    };
+
+    let existing_idem = sqlx::query(
+        r#"
+        SELECT payload_hash, response_json
+        FROM app.idempotency_keys
+        WHERE subject = $1 AND operation = 'create_reopen' AND key = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&idem_key)
+    .fetch_optional(&mut *tx)
+    .await;
+
+    match existing_idem {
+        Ok(Some(row)) => {
+            let stored_hash: String = row.get("payload_hash");
+            if stored_hash != payload_hash {
+                return json_error(
+                    StatusCode::CONFLICT,
+                    "IDEMPOTENCY_CONFLICT",
+                    "Idempotency-Key reused with different payload",
+                );
+            }
+            let stored_resp: serde_json::Value = row.get("response_json");
+            let _ = tx.commit().await;
+            return (StatusCode::CREATED, Json(stored_resp)).into_response();
+        }
+        Ok(None) => {}
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Idempotency check failed: {e}"),
+            );
+        }
+    }
+
+    let media_rows = sqlx::query(
+        r#"
+        SELECT id, owner_subject, state,
+               (expires_at IS NOT NULL AND expires_at <= now()) AS is_expired
+        FROM app.media
+        WHERE id = ANY($1)
+        ORDER BY id ASC
+        FOR UPDATE
+        "#,
+    )
+    .bind(&input.media_ids)
+    .fetch_all(&mut *tx)
+    .await;
+
+    match media_rows {
+        Ok(rows) => {
+            if rows.len() != input.media_ids.len() {
+                return json_error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "MEDIA_NOT_FOUND",
+                    "One or more staged media IDs were not found",
+                );
+            }
+            for r in rows {
+                let owner: String = r.get("owner_subject");
+                let mstate: String = r.get("state");
+                let expired: bool = r.get("is_expired");
+                if owner != actor.subject || mstate != "staged" || expired {
+                    return json_error(
+                        StatusCode::CONFLICT,
+                        "INVALID_MEDIA_STATE",
+                        "Media does not belong to caller, is already committed, or has expired",
+                    );
+                }
+            }
+        }
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Media lock failed: {e}"),
+            );
+        }
+    }
+
+    let inc_row = sqlx::query(
+        r#"
+        SELECT id, public_ref, status, visibility, cycle
+        FROM app.incidents
+        WHERE public_ref = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(public_ref.trim())
+    .fetch_optional(&mut *tx)
+    .await;
+
+    let (incident_id, inc_public_ref, inc_status, inc_visibility, inc_cycle): (
+        Uuid,
+        String,
+        String,
+        String,
+        i32,
+    ) = match inc_row {
+        Ok(Some(r)) => (
+            r.get("id"),
+            r.get("public_ref"),
+            r.get("status"),
+            r.get("visibility"),
+            r.get("cycle"),
+        ),
+        Ok(None) => return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Incident not found"),
+        Err(e) => {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to lock incident: {e}"),
+            );
+        }
+    };
+
+    if inc_visibility != "published" || inc_status != "resolved" {
+        return json_error(
+            StatusCode::CONFLICT,
+            "INVALID_STATE",
+            "Hanya insiden berstatus Selesai yang dipublikasikan yang dapat diajukan reopen",
+        );
+    }
+
+    let reopen_id = Uuid::new_v4();
+    let ins_reopen = sqlx::query(
+        r#"
+        INSERT INTO app.reopen_requests (id, incident_id, citizen_id, cycle, reason, status)
+        VALUES ($1, $2, $3, $4, $5, 'pending')
+        "#,
+    )
+    .bind(reopen_id)
+    .bind(incident_id)
+    .bind(&actor.subject)
+    .bind(inc_cycle)
+    .bind(reason)
+    .execute(&mut *tx)
+    .await;
+
+    if let Err(e) = ins_reopen {
+        if let sqlx::Error::Database(db_err) = &e
+            && db_err.code().as_deref() == Some("23505")
+        {
+            return json_error(
+                StatusCode::CONFLICT,
+                "REOPEN_ALREADY_PENDING",
+                "Anda sudah memiliki permintaan reopen yang sedang ditinjau untuk insiden ini",
+            );
+        }
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to create reopen request: {e}"),
+        );
+    }
+
+    if let Err(e) = sqlx::query(
+        r#"
+        UPDATE app.media
+        SET state = 'committed', kind = 'reopen_photo', reopen_request_id = $1, updated_at = now()
+        WHERE id = ANY($2) AND owner_subject = $3 AND state = 'staged'
+        "#,
+    )
+    .bind(reopen_id)
+    .bind(&input.media_ids)
+    .bind(&actor.subject)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to commit reopen media: {e}"),
+        );
+    }
+
+    let correlation_id = Uuid::new_v4();
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.audit_events (actor_subject, actor_role, action, entity_type, entity_id, safe_diff, correlation_id)
+        VALUES ($1, $2, 'reopen.requested', 'reopen_request', $3, $4, $5)
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&actor.role)
+    .bind(reopen_id)
+    .bind(serde_json::json!({ "incident_id": incident_id, "cycle": inc_cycle }))
+    .bind(correlation_id)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to audit reopen request: {e}"),
+        );
+    }
+
+    let response_json = serde_json::json!({
+        "data": {
+            "reopen_request_id": reopen_id,
+            "incident_id": incident_id,
+            "public_ref": inc_public_ref,
+            "cycle": inc_cycle,
+            "status": "pending",
+            "incident_status": inc_status
+        },
+        "meta": { "request_id": correlation_id.to_string() }
+    });
+
+    if let Err(e) = sqlx::query(
+        r#"
+        INSERT INTO app.idempotency_keys (subject, operation, key, payload_hash, response_json)
+        VALUES ($1, 'create_reopen', $2, $3, $4)
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(&idem_key)
+    .bind(&payload_hash)
+    .bind(&response_json)
+    .execute(&mut *tx)
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to persist reopen idempotency: {e}"),
+        );
+    }
+
+    if let Err(e) = tx.commit().await {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Reopen commit failed: {e}"),
+        );
+    }
+
+    (StatusCode::CREATED, Json(response_json)).into_response()
+}
+
+pub async fn list_my_reopen_requests(state: Inject<AppState>, headers: HeaderMap) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(resp) = policy::require_citizen(&actor).map_err(policy_err_response) {
+        return resp;
+    }
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            rr.id AS reopen_request_id,
+            rr.incident_id,
+            i.public_ref,
+            i.status AS incident_status,
+            rr.cycle,
+            rr.reason,
+            rr.status,
+            rr.decision_reason,
+            to_char(rr.decided_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS decided_at,
+            to_char(rr.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
+        FROM app.reopen_requests rr
+        INNER JOIN app.incidents i ON i.id = rr.incident_id
+        WHERE rr.citizen_id = $1
+        ORDER BY rr.created_at DESC
+        LIMIT 50
+        "#,
+    )
+    .bind(&actor.subject)
+    .fetch_all(&state.pool)
+    .await;
+
+    match rows {
+        Ok(rows) => {
+            let items: Vec<CitizenReopenSummaryDto> = rows
+                .into_iter()
+                .map(|r| CitizenReopenSummaryDto {
+                    reopen_request_id: r.get("reopen_request_id"),
+                    incident_id: r.get("incident_id"),
+                    public_ref: r.get("public_ref"),
+                    incident_status: r.get("incident_status"),
+                    cycle: r.get("cycle"),
+                    reason: r.get("reason"),
+                    status: r.get("status"),
+                    decision_reason: r.get("decision_reason"),
+                    decided_at: r.get("decided_at"),
+                    created_at: r.get("created_at"),
+                })
+                .collect();
+
+            (
+                StatusCode::OK,
+                Json(ApiSuccess {
+                    data: items,
+                    meta: ApiMeta {
+                        request_id: Uuid::new_v4().to_string(),
+                    },
+                }),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to list reopen requests: {e}"),
+        ),
+    }
 }
