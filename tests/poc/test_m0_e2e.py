@@ -221,19 +221,22 @@ def test_citizen_email_verification_media_exif_and_idempotency() -> None:
 
 def test_postgis_nearby_candidates_and_explain() -> None:
     seed_sql = """
-    DELETE FROM app.incidents WHERE public_ref LIKE 'SK-GEO-%';
     INSERT INTO app.incidents (public_ref, category_id, location, status, visibility, public_title)
     SELECT 'SK-GEO-NEAR', id, ST_SetSRID(ST_MakePoint(105.25008, -5.40000), 4326)::geography, 'verified', 'published', 'Near Same Cat'
-    FROM app.categories WHERE code = 'road_damage';
+    FROM app.categories WHERE code = 'road_damage'
+    ON CONFLICT (public_ref) DO UPDATE SET category_id = EXCLUDED.category_id, location = EXCLUDED.location, status = EXCLUDED.status, visibility = EXCLUDED.visibility, public_title = EXCLUDED.public_title;
     INSERT INTO app.incidents (public_ref, category_id, location, status, visibility, public_title)
     SELECT 'SK-GEO-FAR', id, ST_SetSRID(ST_MakePoint(105.25055, -5.40000), 4326)::geography, 'verified', 'published', 'Far Same Cat'
-    FROM app.categories WHERE code = 'road_damage';
+    FROM app.categories WHERE code = 'road_damage'
+    ON CONFLICT (public_ref) DO UPDATE SET category_id = EXCLUDED.category_id, location = EXCLUDED.location, status = EXCLUDED.status, visibility = EXCLUDED.visibility, public_title = EXCLUDED.public_title;
     INSERT INTO app.incidents (public_ref, category_id, location, status, visibility, public_title)
     SELECT 'SK-GEO-WASTE', id, ST_SetSRID(ST_MakePoint(105.25003, -5.40000), 4326)::geography, 'verified', 'published', 'Near Diff Cat'
-    FROM app.categories WHERE code = 'waste';
+    FROM app.categories WHERE code = 'waste'
+    ON CONFLICT (public_ref) DO UPDATE SET category_id = EXCLUDED.category_id, location = EXCLUDED.location, status = EXCLUDED.status, visibility = EXCLUDED.visibility, public_title = EXCLUDED.public_title;
     INSERT INTO app.incidents (public_ref, category_id, location, status, visibility, public_title)
     SELECT 'SK-GEO-PRIV', id, ST_SetSRID(ST_MakePoint(105.25003, -5.40000), 4326)::geography, 'submitted', 'private', 'Private Hidden'
-    FROM app.categories WHERE code = 'road_damage';
+    FROM app.categories WHERE code = 'road_damage'
+    ON CONFLICT (public_ref) DO UPDATE SET category_id = EXCLUDED.category_id, location = EXCLUDED.location, status = EXCLUDED.status, visibility = EXCLUDED.visibility, public_title = EXCLUDED.public_title;
     """
     res = psql_exec(seed_sql)
     assert res.returncode == 0, res.stderr
