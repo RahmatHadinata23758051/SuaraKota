@@ -1,8 +1,10 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { signInEmail, verifyTotpCode } from "../lib/auth";
 
 export function LoginPage() {
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
@@ -21,6 +23,7 @@ export function LoginPage() {
       if (result.twoFactorRedirect) {
         setNeedsTotp(true);
       } else {
+        await queryClient.invalidateQueries({ queryKey: ["me-context"] });
         setSuccessMsg("Berhasil masuk. Token sesi disimpan aman hanya di memori browser.");
       }
     } catch (err) {
@@ -38,6 +41,7 @@ export function LoginPage() {
     try {
       await verifyTotpCode(totpCode.trim());
       setNeedsTotp(false);
+      await queryClient.invalidateQueries({ queryKey: ["me-context"] });
       setSuccessMsg("Verifikasi MFA TOTP berhasil untuk sesi ini.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Kode TOTP tidak valid.");
@@ -61,11 +65,25 @@ export function LoginPage() {
       )}
 
       {successMsg && (
-        <div role="status" className="mt-4 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900">
-          {successMsg}{" "}
-          <Link to="/internal" className="underline font-semibold">
-            Cek status akses
-          </Link>
+        <div role="status" className="mt-4 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900 space-y-2">
+          <p>{successMsg}</p>
+          <div className="flex flex-wrap gap-2 text-xs font-semibold">
+            <Link to="/lapor" className="underline">
+              Lapor Masalah
+            </Link>
+            <span>·</span>
+            <Link to="/ops" className="underline">
+              Antrean Operasional
+            </Link>
+            <span>·</span>
+            <Link to="/analitik" className="underline">
+              Analitik Observer
+            </Link>
+            <span>·</span>
+            <Link to="/internal" className="underline">
+              Cek status akses
+            </Link>
+          </div>
         </div>
       )}
 

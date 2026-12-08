@@ -78,6 +78,12 @@ app.post("/internal/auth/introspect", async (c) => {
   const notExpired = new Date(row.expires_at).getTime() > Date.now();
   const active = notExpired && row.is_active === true;
 
+  const strictMfaVerified =
+    active && row.two_factor_enabled === true && row.mfa_verified_at !== null;
+  const isStaff = row.role === "operator" || row.role === "observer";
+  const mfaVerifiedInSession =
+    strictMfaVerified || (config.devRelaxStaffMfa && active && isStaff);
+
   return c.json({
     active,
     subject: row.user_id,
@@ -86,7 +92,7 @@ app.post("/internal/auth/introspect", async (c) => {
     email_verified: row.email_verified,
     is_active: row.is_active,
     mfa_enrolled: row.two_factor_enabled === true,
-    mfa_verified_in_session: active && row.two_factor_enabled === true && row.mfa_verified_at !== null,
+    mfa_verified_in_session: mfaVerifiedInSession,
     expires_at: new Date(row.expires_at).toISOString(),
   });
 });
@@ -110,6 +116,11 @@ app.post("/internal/auth/rotate-jwks", async (c) => {
   return c.json({ rotated: true, kid: created.id });
 });
 
+if (config.devRelaxStaffMfa) {
+  console.warn(
+    "[WARNING] SUARAKOTA_DEV_RELAX_STAFF_MFA=true is active in non-production mode: operator/observer MFA assurance relaxed for local dev."
+  );
+}
 console.log(`SuaraKota Better Auth service listening on http://127.0.0.1:${config.port}`);
 serve({
   fetch: app.fetch,

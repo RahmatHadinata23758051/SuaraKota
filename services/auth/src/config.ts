@@ -21,4 +21,7 @@ export const config = {
   internalAuthToken: requireEnv("INTERNAL_AUTH_SERVICE_TOKEN"),
   smtpHost: process.env.SMTP_HOST ?? "127.0.0.1",
   smtpPort: Number(process.env.SMTP_PORT ?? 1025),
+  devRelaxStaffMfa:
+    process.env.NODE_ENV !== "production" &&
+    process.env.SUARAKOTA_DEV_RELAX_STAFF_MFA === "true",
 };
