@@ -1,8 +1,16 @@
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 
-const M1_VERSION: &str = "0001_m1_foundations";
-const M1_UP_SQL: &str = include_str!("../migrations/0001_m1_foundations.up.sql");
+const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_m1_foundations",
+        include_str!("../migrations/0001_m1_foundations.up.sql"),
+    ),
+    (
+        "0002_m6_observer_notifications",
+        include_str!("../migrations/0002_m6_observer_notifications.up.sql"),
+    ),
+];
 
 fn sql_checksum(sql: &str) -> String {
     let mut hasher = Sha256::new();
@@ -30,30 +38,31 @@ pub async fn run_app_migrations(pool: &PgPool) -> Result<(), sqlx::Error> {
     .execute(&mut *tx)
     .await?;
 
-    let expected_checksum = sql_checksum(M1_UP_SQL);
-    let existing = sqlx::query("SELECT checksum FROM app.schema_migrations WHERE version = $1")
-        .bind(M1_VERSION)
-        .fetch_optional(&mut *tx)
-        .await?;
+    for &(version, up_sql) in MIGRATIONS {
+        let expected_checksum = sql_checksum(up_sql);
+        let existing = sqlx::query("SELECT checksum FROM app.schema_migrations WHERE version = $1")
+            .bind(version)
+            .fetch_optional(&mut *tx)
+            .await?;
 
-    if let Some(row) = existing {
-        let recorded: String = row.get("checksum");
-        if recorded != expected_checksum {
-            return Err(sqlx::Error::Protocol(format!(
-                "Migration checksum mismatch for {M1_VERSION}: expected {expected_checksum}, found {recorded}"
-            )));
+        if let Some(row) = existing {
+            let recorded: String = row.get("checksum");
+            if recorded != expected_checksum {
+                return Err(sqlx::Error::Protocol(format!(
+                    "Migration checksum mismatch for {version}: expected {expected_checksum}, found {recorded}"
+                )));
+            }
+            continue;
         }
-        tx.commit().await?;
-        return Ok(());
+
+        sqlx::raw_sql(up_sql).execute(&mut *tx).await?;
+
+        sqlx::query("INSERT INTO app.schema_migrations (version, checksum) VALUES ($1, $2)")
+            .bind(version)
+            .bind(&expected_checksum)
+            .execute(&mut *tx)
+            .await?;
     }
-
-    sqlx::raw_sql(M1_UP_SQL).execute(&mut *tx).await?;
-
-    sqlx::query("INSERT INTO app.schema_migrations (version, checksum) VALUES ($1, $2)")
-        .bind(M1_VERSION)
-        .bind(&expected_checksum)
-        .execute(&mut *tx)
-        .await?;
 
     tx.commit().await?;
     Ok(())
