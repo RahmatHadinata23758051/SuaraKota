@@ -54,6 +54,9 @@ export function ObserverAnalyticsPage() {
   const [status, setStatus] = useState("");
   const [exportError, setExportError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [showPublishedPins, setShowPublishedPins] = useState(false);
+  const [showAllCells, setShowAllCells] = useState(false);
+  const [showAllOperators, setShowAllOperators] = useState(false);
 
   const actorQuery = useQuery({
     queryKey: ["me-context"],
@@ -194,7 +197,15 @@ export function ObserverAnalyticsPage() {
   const opsData = operatorsQuery.data;
   const isObserver = actorQuery.data.role === "observer";
   const hasFilters = Boolean(fromDate || toDate || category || status);
-  const maxCellCount = Math.max(1, ...(geo?.cells ?? []).map((c) => c.incident_count));
+  const geoCells = geo?.cells ?? [];
+  const maxCellCount = Math.max(1, ...geoCells.map((c) => c.incident_count));
+  const visibleCells = showAllCells ? geoCells : geoCells.slice(0, 8);
+
+  const allOperators = opsData?.operators ?? [];
+  const visibleOperators = showAllOperators ? allOperators : allOperators.slice(0, 8);
+  const totalOpActive = allOperators.reduce((acc, op) => acc + op.active_assignments, 0);
+  const totalOpDone = allOperators.reduce((acc, op) => acc + op.completed_assignments, 0);
+  const totalOpReleased = allOperators.reduce((acc, op) => acc + op.released_assignments, 0);
 
   return (
     <div className="space-y-6">
@@ -547,14 +558,31 @@ export function ObserverAnalyticsPage() {
 
       <section className="sk-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--sk-ink)]">
-            <MapPin className="h-4 w-4 text-[var(--sk-chart-blue)]" aria-hidden="true" />
-            Peta Agregat Geospasial & Daftar Sel Non-PII
-          </h2>
+          <div>
+            <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--sk-ink)]">
+              <MapPin className="h-4 w-4 text-[var(--sk-chart-blue)]" aria-hidden="true" />
+              Sebaran Data Wilayah (Non-PII)
+            </h2>
+            <p className="text-xs text-[var(--sk-ink-muted)]">
+              Agregasi kepadatan masalah berbasis grid spasial tanpa koordinat tepat pelapor.
+            </p>
+          </div>
           {geo && (
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs text-[var(--sk-ink-muted)]">
-              Resolusi grid {geo.cell_deg}° · {geo.cells.length} sel aktif
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-xs text-[var(--sk-ink-muted)]">
+                Grid {geo.cell_deg}° · {geo.cells.length} wilayah
+              </span>
+              {geo.published_points.length > 0 && (
+                <button
+                  type="button"
+                  aria-pressed={showPublishedPins}
+                  onClick={() => setShowPublishedPins((v) => !v)}
+                  className="sk-btn-secondary min-h-[34px] px-2.5 py-1 text-xs"
+                >
+                  {showPublishedPins ? "Sembunyikan Pin Publik" : "Tampilkan Pin Publik"}
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -564,15 +592,40 @@ export function ObserverAnalyticsPage() {
               <IncidentMap
                 centerLat={geo.cells[0]?.center_lat ?? -5.4}
                 centerLng={geo.cells[0]?.center_lng ?? 105.25}
-                markers={geo.published_points.map((pt) => ({
-                  public_ref: pt.public_ref,
-                  title: pt.title,
-                  lat: pt.lat,
-                  lng: pt.lng,
-                  status: pt.status,
-                }))}
-                ariaLabel="Peta agregat insiden terpublikasi"
+                densityCells={geo.cells}
+                markers={
+                  showPublishedPins
+                    ? geo.published_points.map((pt) => ({
+                        public_ref: pt.public_ref,
+                        title: pt.title,
+                        lat: pt.lat,
+                        lng: pt.lng,
+                        status: pt.status,
+                      }))
+                    : []
+                }
+                ariaLabel="Peta sebaran kepadatan data wilayah"
               />
+
+              <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--sk-border)] bg-slate-50 px-3 py-2 text-[11px] text-[var(--sk-ink-muted)]">
+                <span className="font-semibold text-[var(--sk-ink)]">Legenda Kepadatan:</span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#93c5fd]" aria-hidden="true" />
+                  1–4
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#3b82f6]" aria-hidden="true" />
+                  5–24
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#1d4ed8]" aria-hidden="true" />
+                  25–99
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-sm bg-[#d97706]" aria-hidden="true" />
+                  ≥ 100
+                </span>
+              </div>
 
               {geo.published_points.length > 0 && (
                 <div className="rounded-md border border-[var(--sk-border)] bg-slate-50 p-3 text-xs text-[var(--sk-ink-muted)]">
@@ -580,7 +633,7 @@ export function ObserverAnalyticsPage() {
                     Drill-down insiden terpublikasi:
                   </span>
                   <div className="mt-2 flex flex-wrap gap-1.5">
-                    {geo.published_points.slice(0, 12).map((pt) => (
+                    {geo.published_points.slice(0, 10).map((pt) => (
                       <Link
                         key={pt.id}
                         to="/analitik/insiden/$incidentId"
@@ -595,29 +648,29 @@ export function ObserverAnalyticsPage() {
               )}
             </div>
 
-            <div className="overflow-x-auto lg:col-span-5">
-              <div className="max-h-96 overflow-y-auto rounded-md border border-[var(--sk-border)]">
+            <div className="space-y-3 lg:col-span-5">
+              <div className="overflow-x-auto rounded-md border border-[var(--sk-border)]">
                 <table
                   className="w-full text-left text-xs tabular-nums"
                   aria-label="Alternatif daftar sel geospasial"
                 >
-                  <thead className="sticky top-0 bg-slate-100">
+                  <thead className="bg-slate-100">
                     <tr className="border-b border-[var(--sk-border)] text-[var(--sk-ink-muted)]">
-                      <th className="px-3 py-2">Pusat Sel (Lat, Lng)</th>
+                      <th className="px-3 py-2">Wilayah Grid (Lat, Lng)</th>
                       <th className="px-2 py-2">Total</th>
                       <th className="px-2 py-2">Aktif</th>
                       <th className="px-2 py-2">Selesai</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {geo.cells.length === 0 ? (
+                    {visibleCells.length === 0 ? (
                       <tr>
                         <td colSpan={4} className="px-3 py-4 text-center text-[var(--sk-ink-muted)]">
                           Tidak ada sel insiden pada filter terpilih.
                         </td>
                       </tr>
                     ) : (
-                      geo.cells.map((cell) => {
+                      visibleCells.map((cell) => {
                         const densityPct = Math.round((cell.incident_count / maxCellCount) * 100);
                         return (
                           <tr
@@ -645,26 +698,41 @@ export function ObserverAnalyticsPage() {
                   </tbody>
                 </table>
               </div>
+
+              {geoCells.length > 8 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllCells((v) => !v)}
+                  className="sk-btn-secondary w-full min-h-[36px] text-xs"
+                >
+                  {showAllCells
+                    ? "Ringkas ke 8 Wilayah Terpadat"
+                    : `Tampilkan Semua Wilayah (${geoCells.length})`}
+                </button>
+              )}
             </div>
           </div>
         )}
       </section>
 
       {opsData && (
-        <section className="sk-card p-6 space-y-3">
+        <section className="sk-card p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--sk-ink)]">
-              <Users className="h-4 w-4 text-[var(--sk-chart-indigo)]" aria-hidden="true" />
-              Beban Kerja Operator (Pseudonim)
-            </h2>
-            <span className="inline-flex items-center gap-1 text-xs text-[var(--sk-ink-muted)]">
-              <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-              {opsData.operators.length} operator tercatat
-            </span>
+            <div>
+              <h2 className="inline-flex items-center gap-2 text-base font-bold text-[var(--sk-ink)]">
+                <Users className="h-4 w-4 text-[var(--sk-chart-indigo)]" aria-hidden="true" />
+                Beban Kerja Operator (Pseudonim)
+              </h2>
+              <p className="text-xs text-[var(--sk-ink-muted)]">{opsData.caveat}</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+              <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 font-medium text-[var(--sk-ink)]">
+                <Activity className="h-3.5 w-3.5 text-[var(--sk-chart-indigo)]" aria-hidden="true" />
+                {allOperators.length} operator · Aktif {totalOpActive} · Selesai {totalOpDone} · Dilepas {totalOpReleased}
+              </span>
+            </div>
           </div>
-          <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-[var(--sk-ink-muted)]">
-            {opsData.caveat}
-          </p>
+
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs tabular-nums">
               <thead>
@@ -679,14 +747,14 @@ export function ObserverAnalyticsPage() {
                 </tr>
               </thead>
               <tbody>
-                {opsData.operators.length === 0 ? (
+                {visibleOperators.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-4 text-center text-[var(--sk-ink-muted)]">
                       Belum ada riwayat penugasan operator pada periode ini.
                     </td>
                   </tr>
                 ) : (
-                  opsData.operators.map((op) => {
+                  visibleOperators.map((op) => {
                     const sum =
                       op.active_assignments + op.completed_assignments + op.released_assignments;
                     return (
@@ -717,6 +785,20 @@ export function ObserverAnalyticsPage() {
               </tbody>
             </table>
           </div>
+
+          {allOperators.length > 8 && (
+            <div className="flex justify-center pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAllOperators((v) => !v)}
+                className="sk-btn-secondary min-h-[36px] text-xs"
+              >
+                {showAllOperators
+                  ? "Ringkas ke 8 Operator Teratas"
+                  : `Tampilkan Semua Operator (${allOperators.length})`}
+              </button>
+            </div>
+          )}
         </section>
       )}
     </div>

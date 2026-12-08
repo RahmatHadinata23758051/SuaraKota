@@ -10,10 +10,23 @@ export interface MapMarkerItem {
   status: string;
 }
 
+export interface SpatialDensityCellItem {
+  min_lat: number;
+  min_lng: number;
+  max_lat: number;
+  max_lng: number;
+  center_lat: number;
+  center_lng: number;
+  incident_count: number;
+  open_count: number;
+  resolved_count: number;
+}
+
 interface IncidentMapProps {
   centerLat: number;
   centerLng: number;
   markers?: MapMarkerItem[];
+  densityCells?: SpatialDensityCellItem[];
   pickerMode?: boolean;
   onSelectCoordinates?: (lat: number, lng: number) => void;
   onSelectMarker?: (publicRef: string) => void;
@@ -35,10 +48,62 @@ function isWebGlSupported(): boolean {
   }
 }
 
+function markerColorForStatus(status: string): string {
+  switch (status) {
+    case "resolved":
+      return "#059669";
+    case "in_progress":
+      return "#4f46e5";
+    case "verified":
+      return "#0284c7";
+    default:
+      return "#1d4ed8";
+  }
+}
+
+function densityStyleForCount(count: number): {
+  bg: string;
+  border: string;
+  fg: string;
+  sizePx: number;
+} {
+  if (count >= 100) {
+    return {
+      bg: "rgba(217, 119, 6, 0.85)",
+      border: "#92400e",
+      fg: "#ffffff",
+      sizePx: 46,
+    };
+  }
+  if (count >= 25) {
+    return {
+      bg: "rgba(29, 78, 216, 0.85)",
+      border: "#1e3a8a",
+      fg: "#ffffff",
+      sizePx: 38,
+    };
+  }
+  if (count >= 5) {
+    return {
+      bg: "rgba(59, 130, 246, 0.82)",
+      border: "#1d4ed8",
+      fg: "#ffffff",
+      sizePx: 32,
+    };
+  }
+  return {
+    bg: "rgba(147, 197, 253, 0.88)",
+    border: "#2563eb",
+    fg: "#0f172a",
+    sizePx: 26,
+  };
+}
+
 export function IncidentMap({
   centerLat,
   centerLng,
   markers = [],
+  densityCells = [],
   pickerMode = false,
   onSelectCoordinates,
   onSelectMarker,
@@ -47,6 +112,7 @@ export function IncidentMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerObjsRef = useRef<maplibregl.Marker[]>([]);
+  const densityObjsRef = useRef<maplibregl.Marker[]>([]);
   const pickMarkerRef = useRef<maplibregl.Marker | null>(null);
   const webglReady = useMemo(() => isWebGlSupported(), []);
 
@@ -74,13 +140,13 @@ export function IncidentMap({
         ],
       },
       center: [centerLng, centerLat],
-      zoom: pickerMode ? 16 : 13,
+      zoom: pickerMode ? 16 : densityCells.length > 0 ? 12 : 13,
     });
 
     map.addControl(new maplibregl.NavigationControl(), "top-right");
 
     if (pickerMode) {
-      const pin = new maplibregl.Marker({ draggable: true, color: "#0f4c5c" })
+      const pin = new maplibregl.Marker({ draggable: true, color: "#1d4ed8" })
         .setLngLat([centerLng, centerLat])
         .addTo(map);
       pin.on("dragend", () => {
@@ -103,6 +169,8 @@ export function IncidentMap({
     return () => {
       markerObjsRef.current.forEach((m) => m.remove());
       markerObjsRef.current = [];
+      densityObjsRef.current.forEach((m) => m.remove());
+      densityObjsRef.current = [];
       pickMarkerRef.current?.remove();
       pickMarkerRef.current = null;
       map.remove();
@@ -122,9 +190,47 @@ export function IncidentMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    densityObjsRef.current.forEach((m) => m.remove());
+    densityObjsRef.current = densityCells.map((cell) => {
+      const style = densityStyleForCount(cell.incident_count);
+      const el = document.createElement("button");
+      el.type = "button";
+      el.textContent = String(cell.incident_count);
+      el.setAttribute(
+        "aria-label",
+        `Wilayah (${cell.center_lat.toFixed(4)}, ${cell.center_lng.toFixed(4)}): ${cell.incident_count} insiden`
+      );
+      el.style.width = `${style.sizePx}px`;
+      el.style.height = `${style.sizePx}px`;
+      el.style.borderRadius = "9999px";
+      el.style.backgroundColor = style.bg;
+      el.style.border = `2px solid ${style.border}`;
+      el.style.color = style.fg;
+      el.style.fontSize = "11px";
+      el.style.fontWeight = "700";
+      el.style.fontFamily = "ui-monospace, monospace";
+      el.style.display = "flex";
+      el.style.alignItems = "center";
+      el.style.justifyContent = "center";
+      el.style.cursor = "pointer";
+      el.style.boxShadow = "0 2px 6px rgba(15, 23, 42, 0.25)";
+
+      const popup = new maplibregl.Popup({ offset: 12 }).setText(
+        `Wilayah (${cell.center_lat.toFixed(4)}, ${cell.center_lng.toFixed(4)}) — Total: ${cell.incident_count} | Aktif: ${cell.open_count} | Selesai: ${cell.resolved_count}`
+      );
+      return new maplibregl.Marker({ element: el })
+        .setLngLat([cell.center_lng, cell.center_lat])
+        .setPopup(popup)
+        .addTo(map);
+    });
+  }, [densityCells]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
     markerObjsRef.current.forEach((m) => m.remove());
     markerObjsRef.current = markers.map((item) => {
-      const m = new maplibregl.Marker({ color: "#b45309" })
+      const m = new maplibregl.Marker({ color: markerColorForStatus(item.status) })
         .setLngLat([item.lng, item.lat])
         .setPopup(new maplibregl.Popup({ offset: 18 }).setText(`${item.public_ref} — ${item.title}`))
         .addTo(map);
@@ -159,7 +265,9 @@ export function IncidentMap({
       <p className="text-xs text-[var(--sk-ink-muted)]">
         {pickerMode
           ? "Klik peta atau seret pin untuk menyesuaikan koordinat titik masalah."
-          : "Peta dasar: © OpenStreetMap contributors."}
+          : densityCells.length > 0
+            ? "Klik lingkaran sebaran untuk melihat rincian total, aktif, dan selesai per wilayah grid. Peta dasar: © OpenStreetMap contributors."
+            : "Peta dasar: © OpenStreetMap contributors."}
       </p>
     </div>
   );
