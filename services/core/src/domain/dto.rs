@@ -179,6 +179,32 @@ pub struct CitizenReopenSummaryDto {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CitizenNotificationDto {
+    pub id: Uuid,
+    pub incident_id: Option<Uuid>,
+    pub public_ref: Option<String>,
+    pub kind: String,
+    pub title: String,
+    pub message: String,
+    pub safe_payload: serde_json::Value,
+    pub read_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NotificationCollectionMeta {
+    pub request_id: String,
+    pub next_cursor: Option<String>,
+    pub unread_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NotificationCollection {
+    pub data: Vec<CitizenNotificationDto>,
+    pub meta: NotificationCollectionMeta,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +308,38 @@ mod tests {
             "effective_priority",
             "operator_id",
             "internal_note",
+        ] {
+            assert!(
+                !obj.contains_key(forbidden),
+                "Forbidden key {forbidden} leaked"
+            );
+        }
+    }
+
+    #[test]
+    fn citizen_notification_dto_excludes_forbidden_pii_keys() {
+        let dto = CitizenNotificationDto {
+            id: Uuid::nil(),
+            incident_id: Some(Uuid::nil()),
+            public_ref: Some("SK-0001".to_string()),
+            kind: "incident_verified".to_string(),
+            title: "Laporan Terverifikasi".to_string(),
+            message: "Insiden telah diverifikasi.".to_string(),
+            safe_payload: serde_json::json!({
+                "public_ref": "SK-0001",
+                "status": "verified",
+            }),
+            read_at: None,
+            created_at: "2026-12-08T01:00:00Z".to_string(),
+        };
+        let val = serde_json::to_value(&dto).expect("serialize notification DTO");
+        let obj = val.as_object().expect("JSON object");
+        for forbidden in [
+            "citizen_id",
+            "email",
+            "phone",
+            "operator_id",
+            "raw_storage_key",
         ] {
             assert!(
                 !obj.contains_key(forbidden),
