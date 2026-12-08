@@ -15,6 +15,7 @@ import subprocess
 import time
 import urllib.parse
 import uuid
+import zipfile
 
 import httpx
 from PIL import Image
@@ -36,6 +37,37 @@ RECOMPUTE_PRIORITY_BIN = CORE_DIR / "target" / "debug" / "suarakota-recompute-pr
 WASTE_FIXTURE_META = AI_FIXTURES_DIR / "waste_seg_fixture_meta.json"
 REAL_DWSD_META = ROOT_DIR / "services" / "ai" / "models" / "waste" / "waste-dwsd-v1" / "metadata.json"
 ROAD_PDD_META = ROOT_DIR / "services" / "ai" / "models" / "road_damage" / "road-pdd2026-v1" / "metadata.json"
+DWSD_ARCHIVE_PATH = ROOT_DIR / "ml" / "datasets" / "raw" / "dwsd_v1" / "DWSD.zip"
+
+
+def _load_env_var(name: str, default: str) -> str:
+    env_file = ROOT_DIR / "infra" / ".env"
+    if env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(f"{name}="):
+                return line.split("=", 1)[1].strip()
+    return os.environ.get(name, default)
+
+
+def _load_dwsd_test_image_bytes(preferred_name: str = "img_105.png") -> tuple[bytes, bool]:
+    """Load held-out DWSD test image from local raw archive if available, else synthetic fixture."""
+    if DWSD_ARCHIVE_PATH.exists():
+        with zipfile.ZipFile(DWSD_ARCHIVE_PATH, "r") as zouter:
+            inner_names = [n for n in zouter.namelist() if n.endswith("DSWD.zip")]
+            if inner_names:
+                inner_bytes = zouter.read(inner_names[0])
+                with zipfile.ZipFile(io.BytesIO(inner_bytes), "r") as zinner:
+                    target = f"DSWD/Test/Image/{preferred_name}"
+                    if target in zinner.namelist():
+                        return zinner.read(target), True
+                    candidates = sorted(
+                        n
+                        for n in zinner.namelist()
+                        if n.startswith("DSWD/Test/Image/") and n.lower().endswith(".png")
+                    )
+                    if candidates:
+                        return zinner.read(candidates[0]), True
+    return (AI_FIXTURES_DIR / "synthetic_waste_pile_valid.png").read_bytes(), False
 
 
 def psql_exec(sql: str, user: str = "postgres") -> subprocess.CompletedProcess[str]:
@@ -464,10 +496,115 @@ def test_m5_priority_confirmations_dedupe_risk_aging_and_reopen_reset_t05_fr08_f
 
 
 def test_m5_real_dwsd_model_registration_and_e2e() -> None:
-    """Conditional test once Colab waste-dwsd-v1 artifacts are downloaded locally."""
+    """Register + activate Colab-trained waste-dwsd-v1 ONNX, run real CPU inference via worker, verify DB/ops/public boundary."""
     if not REAL_DWSD_META.exists():
         pytest.skip("Real Colab waste-dwsd-v1 artifact not present locally yet")
-    res = register_model(meta_path=REAL_DWSD_META, activate=True)
-    assert res["version"] == "waste-dwsd-v1"
-    assert res["license_status"] == "commercial_approved"
-    register_model(meta_path=REAL_DWSD_META, deactivate=True)
+
+    uid = uuid.uuid4().hex[:8]
+    reg_res = register_model(meta_path=REAL_DWSD_META, activate=True)
+    assert reg_res["version"] == "waste-dwsd-v1"
+    assert reg_res["license_status"] == "commercial_approved"
+    assert reg_res["active"] is True
+
+    token = _load_env_var("INTERNAL_AI_SERVICE_TOKEN", "dev_only_internal_ai_token_change_me")
+    models_resp = httpx.get(
+        f"{AI_DIRECT_URL}/internal/models",
+        headers={"x-internal-service-token": token},
+        timeout=10.0,
+    )
+    assert models_resp.status_code == 200, models_resp.text
+    assert any(
+        m["model_version"] == "waste-dwsd-v1"
+        and m["license_status"] == "commercial_approved"
+        and m["artifact_present"]
+        for m in models_resp.json()["models"]
+    )
+
+    try:
+        op_email = f"m5realop-{uid}@suarakota.local"
+        provision_cli("--email", op_email, "--password", "StrongPass!23", "--name", "Op M5 Real", "--role", "operator")
+        op_client, op_tok = enroll_and_login_staff_mfa(op_email, "StrongPass!23")
+
+        cit_client, cit_tok = register_citizen(f"m5realcit-{uid}@suarakota.local", "CitizenPass!23")
+        img_bytes, used_real_dwsd = _load_dwsd_test_image_bytes()
+        created = submit_waste_report(
+            cit_tok,
+            img_bytes,
+            lat=-6.5400 + (int(uid[:2], 16) % 20) * 0.001,
+            lng=106.7400 + (int(uid[2:4], 16) % 20) * 0.001,
+        )
+        job_id = created["job_id"]
+        inc_id = created["incident_id"]
+        pub_ref = created["public_ref"]
+
+        assert run_worker_until_job(job_id) == "succeeded"
+
+        asm = json.loads(
+            psql_exec(
+                f"SELECT json_build_object('model_version', model_version, 'model_version_id', model_version_id, 'status', status, 'visual_score', visual_score, 'features', features) "
+                f"FROM app.assessments WHERE job_id = '{job_id}';"
+            ).stdout.strip()
+        )
+        assert asm["model_version"] == "waste-dwsd-v1"
+        assert asm["model_version_id"] is not None
+        assert asm["features"]["scoring_version"] == "vsi_waste_v1"
+        assert asm["status"] == "succeeded"
+        assert 0.0 < float(asm["visual_score"]) <= 100.0
+        assert asm["features"]["vsi_components"]["D"] > 0
+        if used_real_dwsd:
+            assert asm["features"]["object_count"] >= 1
+
+        hist_count = int(psql_exec(f"SELECT count(*) FROM app.score_history WHERE incident_id = '{inc_id}';").stdout.strip())
+        assert hist_count >= 1
+
+        detail = httpx.get(
+            f"{CADDY_URL}/api/v1/ops/incidents/{inc_id}",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            timeout=10.0,
+        )
+        assert detail.status_code == 200, detail.text
+        det_data = detail.json()["data"]
+        assert det_data["assessments"][0]["model_version"] == "waste-dwsd-v1"
+        assert "priority_breakdown" in det_data
+
+        # Claim + Verify/Publish incident, then assert T14 public DTO hides all AI/priority fields
+        cl = httpx.post(
+            f"{CADDY_URL}/api/v1/ops/incidents/{inc_id}/claim",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            json={"revision": det_data["revision"]},
+            timeout=10.0,
+        )
+        assert cl.status_code == 200, cl.text
+        rev = cl.json()["data"]["revision"]
+
+        vf = httpx.post(
+            f"{CADDY_URL}/api/v1/ops/incidents/{inc_id}/verify",
+            headers={"Authorization": f"Bearer {op_tok}"},
+            json={
+                "revision": rev,
+                "public_title": "Tumpukan Sampah Uji DWSD Nyata",
+                "public_summary": "Terverifikasi operator untuk uji publik M5",
+                "approve_report_ids": [created["report_id"]],
+                "approve_media_ids": [],
+            },
+            timeout=10.0,
+        )
+        assert vf.status_code == 200, vf.text
+
+        pub = httpx.get(f"{CADDY_URL}/api/v1/public/incidents/{pub_ref}", timeout=10.0)
+        assert pub.status_code == 200, pub.text
+        pub_json = pub.json()["data"]
+        for forbidden_key in (
+            "visual_score",
+            "assessments",
+            "priority_breakdown",
+            "system_priority",
+            "effective_priority",
+        ):
+            assert forbidden_key not in pub_json
+            assert forbidden_key not in pub.text
+
+        cit_client.close()
+        op_client.close()
+    finally:
+        register_model(meta_path=REAL_DWSD_META, deactivate=True)
