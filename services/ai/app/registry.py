@@ -41,6 +41,7 @@ class ModelSpec:
     confidence_threshold: float
     min_component_pixels: int
     license_status: str
+    output_names: list[str] | None = None
     session: ort.InferenceSession | None = None
 
     def get_session(self) -> ort.InferenceSession:
@@ -141,6 +142,7 @@ class ModelRegistry:
             artifact_digest=data.get("artifact_digest"),
             input_name=str(data.get("input_name", "input")),
             output_name=str(data.get("output_name", "logits")),
+            output_names=[str(n) for n in data["output_names"]] if data.get("output_names") else None,
             input_size=(int(in_sz[0]), int(in_sz[1])),
             mean=mean,  # type: ignore[arg-type]
             std=std,  # type: ignore[arg-type]

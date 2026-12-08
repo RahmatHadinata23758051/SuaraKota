@@ -449,6 +449,124 @@ def compute_waste_vsi(
     return vsi, components
 
 
+def _box_iou_xyxy(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return float(inter) / float(area_a + area_b - inter)
+
+
+def extract_detection_objects(
+    logits_qc: np.ndarray,
+    boxes_q4: np.ndarray,
+    roi_mask: np.ndarray,
+    labels: list[str],
+    orig_w: int,
+    orig_h: int,
+    conf_threshold: float = 0.35,
+    iou_threshold: float = 0.50,
+    max_detections: int = 30,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Decode RT-DETR style `[Q, C]` logits + `[Q, 4]` cxcywh boxes into ROI-filtered objects."""
+    if logits_qc.ndim != 2 or boxes_q4.ndim != 2 or logits_qc.shape[0] != boxes_q4.shape[0]:
+        return [], 0, 0
+    if not labels or orig_w <= 0 or orig_h <= 0:
+        return [], 0, 0
+
+    mod_h, mod_w = roi_mask.shape
+    clipped = np.clip(logits_qc.astype(np.float32), -60.0, 60.0)
+    probs = 1.0 / (1.0 + np.exp(-clipped))
+
+    num_c = min(probs.shape[1], len(labels))
+    if num_c <= 0:
+        return [], 0, 0
+    probs_c = probs[:, :num_c]
+    best_cids = np.argmax(probs_c, axis=1)
+    best_scores = probs_c[np.arange(probs_c.shape[0]), best_cids]
+
+    candidates: list[dict[str, Any]] = []
+    for q_idx in range(probs_c.shape[0]):
+        score = float(best_scores[q_idx])
+        if score < conf_threshold:
+            continue
+        cid = int(best_cids[q_idx])
+        cx, cy, bw, bh = [float(v) for v in boxes_q4[q_idx]]
+        if bw <= 0.0 or bh <= 0.0:
+            continue
+
+        x1 = max(0, min(orig_w - 1, int(round((cx - bw * 0.5) * orig_w))))
+        y1 = max(0, min(orig_h - 1, int(round((cy - bh * 0.5) * orig_h))))
+        x2 = max(0, min(orig_w, int(round((cx + bw * 0.5) * orig_w))))
+        y2 = max(0, min(orig_h, int(round((cy + bh * 0.5) * orig_h))))
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        mx1 = max(0, min(mod_w - 1, int(np.floor((cx - bw * 0.5) * mod_w))))
+        my1 = max(0, min(mod_h - 1, int(np.floor((cy - bh * 0.5) * mod_h))))
+        mx2 = max(mx1 + 1, min(mod_w, int(np.ceil((cx + bw * 0.5) * mod_w))))
+        my2 = max(my1 + 1, min(mod_h, int(np.ceil((cy + bh * 0.5) * mod_h))))
+        box_mod_area = max(1, (mx2 - mx1) * (my2 - my1))
+        roi_overlap = float(roi_mask[my1:my2, mx1:mx2].sum()) / float(box_mod_area)
+        if roi_overlap < 0.20:
+            continue
+
+        area_orig = (x2 - x1) * (y2 - y1)
+        candidates.append(
+            {
+                "class": labels[cid],
+                "confidence": round(score, 4),
+                "bbox_xyxy": [x1, y1, x2, y2],
+                "area_pixels": int(area_orig),
+                "_mbox": (mx1, my1, mx2, my2),
+                "_box": (x1, y1, x2, y2),
+            }
+        )
+
+    candidates.sort(key=lambda item: float(item["confidence"]), reverse=True)
+    kept: list[dict[str, Any]] = []
+    for cand in candidates:
+        suppressed = False
+        for prev in kept:
+            if prev["class"] == cand["class"] and _box_iou_xyxy(prev["_box"], cand["_box"]) > iou_threshold:
+                suppressed = True
+                break
+        if not suppressed:
+            kept.append(cand)
+            if len(kept) >= max_detections:
+                break
+
+    if not kept:
+        return [], 0, 0
+
+    union_mask_model = np.zeros((mod_h, mod_w), dtype=bool)
+    largest_orig = 0
+    objects: list[dict[str, Any]] = []
+    for item in kept:
+        mx1, my1, mx2, my2 = item["_mbox"]
+        union_mask_model[my1:my2, mx1:mx2] |= roi_mask[my1:my2, mx1:mx2]
+        largest_orig = max(largest_orig, int(item["area_pixels"]))
+        objects.append(
+            {
+                "class": item["class"],
+                "confidence": item["confidence"],
+                "bbox_xyxy": item["bbox_xyxy"],
+                "area_pixels": item["area_pixels"],
+            }
+        )
+
+    area_scale = (float(orig_w) * float(orig_h)) / float(max(1, mod_h * mod_w))
+    union_orig = int(round(float(union_mask_model.sum()) * area_scale))
+    return objects, union_orig, largest_orig
+
+
 def compute_road_vsi(
     roi_pixels: int,
     damage_union_pixels: int,
@@ -491,3 +609,121 @@ def compute_road_vsi(
         "refs": {"a_ref": a_ref, "m_ref": m_ref, "n_ref": n_ref},
     }
     return vsi, components
+
+
+def _box_iou_xyxy(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return float(inter) / float(area_a + area_b - inter)
+
+
+def extract_detection_objects(
+    logits_qc: np.ndarray,
+    boxes_q4: np.ndarray,
+    roi_mask: np.ndarray,
+    labels: list[str],
+    orig_w: int,
+    orig_h: int,
+    conf_threshold: float = 0.35,
+    iou_threshold: float = 0.50,
+    max_detections: int = 30,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Decode RT-DETR style `[Q, C]` logits + `[Q, 4]` cxcywh boxes into ROI-filtered objects."""
+    if logits_qc.ndim != 2 or boxes_q4.ndim != 2 or logits_qc.shape[0] != boxes_q4.shape[0]:
+        return [], 0, 0
+    if not labels or orig_w <= 0 or orig_h <= 0:
+        return [], 0, 0
+
+    mod_h, mod_w = roi_mask.shape
+    clipped = np.clip(logits_qc.astype(np.float32), -60.0, 60.0)
+    probs = 1.0 / (1.0 + np.exp(-clipped))
+
+    num_c = min(probs.shape[1], len(labels))
+    if num_c <= 0:
+        return [], 0, 0
+    probs_c = probs[:, :num_c]
+    best_cids = np.argmax(probs_c, axis=1)
+    best_scores = probs_c[np.arange(probs_c.shape[0]), best_cids]
+
+    candidates: list[dict[str, Any]] = []
+    for q_idx in range(probs_c.shape[0]):
+        score = float(best_scores[q_idx])
+        if score < conf_threshold:
+            continue
+        cid = int(best_cids[q_idx])
+        cx, cy, bw, bh = [float(v) for v in boxes_q4[q_idx]]
+        if bw <= 0.0 or bh <= 0.0:
+            continue
+
+        x1 = max(0, min(orig_w - 1, int(round((cx - bw * 0.5) * orig_w))))
+        y1 = max(0, min(orig_h - 1, int(round((cy - bh * 0.5) * orig_h))))
+        x2 = max(0, min(orig_w, int(round((cx + bw * 0.5) * orig_w))))
+        y2 = max(0, min(orig_h, int(round((cy + bh * 0.5) * orig_h))))
+        if x2 <= x1 or y2 <= y1:
+            continue
+
+        mx1 = max(0, min(mod_w - 1, int(np.floor((cx - bw * 0.5) * mod_w))))
+        my1 = max(0, min(mod_h - 1, int(np.floor((cy - bh * 0.5) * mod_h))))
+        mx2 = max(mx1 + 1, min(mod_w, int(np.ceil((cx + bw * 0.5) * mod_w))))
+        my2 = max(my1 + 1, min(mod_h, int(np.ceil((cy + bh * 0.5) * mod_h))))
+        box_mod_area = max(1, (mx2 - mx1) * (my2 - my1))
+        roi_overlap = float(roi_mask[my1:my2, mx1:mx2].sum()) / float(box_mod_area)
+        if roi_overlap < 0.20:
+            continue
+
+        area_orig = (x2 - x1) * (y2 - y1)
+        candidates.append(
+            {
+                "class": labels[cid],
+                "confidence": round(score, 4),
+                "bbox_xyxy": [x1, y1, x2, y2],
+                "area_pixels": int(area_orig),
+                "_mbox": (mx1, my1, mx2, my2),
+                "_box": (x1, y1, x2, y2),
+            }
+        )
+
+    candidates.sort(key=lambda item: float(item["confidence"]), reverse=True)
+    kept: list[dict[str, Any]] = []
+    for cand in candidates:
+        suppressed = False
+        for prev in kept:
+            if prev["class"] == cand["class"] and _box_iou_xyxy(prev["_box"], cand["_box"]) > iou_threshold:
+                suppressed = True
+                break
+        if not suppressed:
+            kept.append(cand)
+            if len(kept) >= max_detections:
+                break
+
+    if not kept:
+        return [], 0, 0
+
+    union_mask_model = np.zeros((mod_h, mod_w), dtype=bool)
+    largest_orig = 0
+    objects: list[dict[str, Any]] = []
+    for item in kept:
+        mx1, my1, mx2, my2 = item["_mbox"]
+        union_mask_model[my1:my2, mx1:mx2] |= roi_mask[my1:my2, mx1:mx2]
+        largest_orig = max(largest_orig, int(item["area_pixels"]))
+        objects.append(
+            {
+                "class": item["class"],
+                "confidence": item["confidence"],
+                "bbox_xyxy": item["bbox_xyxy"],
+                "area_pixels": item["area_pixels"],
+            }
+        )
+
+    area_scale = (float(orig_w) * float(orig_h)) / float(max(1, mod_h * mod_w))
+    union_orig = int(round(float(union_mask_model.sum()) * area_scale))
+    return objects, union_orig, largest_orig

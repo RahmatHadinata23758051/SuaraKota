@@ -1,0 +1,79 @@
+"""Unit tests for RDD2022 Pascal VOC XML + YOLO txt discovery and dataset loader."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from rdd2022_dataset import RDD2022_CLASSES, Rdd2022DetectionDataset, discover_rdd2022_samples  # noqa: E402
+
+
+def _make_img(path: Path, size: tuple[int, int] = (320, 240)) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", size, (100, 102, 105)).save(path, format="JPEG")
+
+
+def test_discover_voc_xml_and_yolo_txt_splits(tmp_path: Path) -> None:
+    # 1. India Pascal VOC XML samples (2 images)
+    for idx, cls_code in enumerate(["D40", "D20"]):
+        img_p = tmp_path / "India" / "train" / "images" / f"India_00{idx}.jpg"
+        xml_p = tmp_path / "India" / "train" / "annotations" / "xmls" / f"India_00{idx}.xml"
+        _make_img(img_p)
+        xml_p.parent.mkdir(parents=True, exist_ok=True)
+        xml_p.write_text(
+            f"""<annotation>
+  <size><width>320</width><height>240</height><depth>3</depth></size>
+  <object><name>{cls_code}</name><bndbox><xmin>80</xmin><ymin>100</ymin><xmax>160</xmax><ymax>180</ymax></bndbox></object>
+</annotation>""",
+            encoding="utf-8",
+        )
+
+    # 2. China_MotorBike YOLO txt sample (1 image) + Japan (1 image)
+    c_img = tmp_path / "China_MotorBike" / "images" / "China_001.jpg"
+    c_lbl = tmp_path / "China_MotorBike" / "labels" / "China_001.txt"
+    _make_img(c_img)
+    c_lbl.parent.mkdir(parents=True, exist_ok=True)
+    c_lbl.write_text("0 0.50 0.65 0.20 0.25\n", encoding="utf-8")
+
+    j_img = tmp_path / "Japan" / "train" / "images" / "Japan_001.jpg"
+    j_lbl = tmp_path / "Japan" / "train" / "labels" / "Japan_001.txt"
+    _make_img(j_img)
+    j_lbl.parent.mkdir(parents=True, exist_ok=True)
+    j_lbl.write_text("3 0.45 0.70 0.15 0.12\n", encoding="utf-8")
+
+    splits, audit = discover_rdd2022_samples(tmp_path, countries=["India", "Japan"])
+    assert audit["total_labeled_images"] == 3
+    assert set(audit["country_counts"].keys()) == {"India", "Japan"}
+    assert sum(audit["split_counts"].values()) == 3
+    all_samples = splits["train"] + splits["val"] + splits["test"]
+    assert sum(len(s.boxes_cxcywh) for s in all_samples) == 3
+
+
+def test_rtdetr_dataset_tensor_loader(tmp_path: Path) -> None:
+    import pytest
+
+    pytest.importorskip("torch")
+    pytest.importorskip("albumentations")
+    img_p = tmp_path / "India" / "train" / "images" / "India_tensor.jpg"
+    xml_p = tmp_path / "India" / "train" / "annotations" / "xmls" / "India_tensor.xml"
+    _make_img(img_p)
+    xml_p.parent.mkdir(parents=True, exist_ok=True)
+    xml_p.write_text(
+        """<annotation>
+  <size><width>320</width><height>240</height><depth>3</depth></size>
+  <object><name>D40</name><bndbox><xmin>80</xmin><ymin>100</ymin><xmax>160</xmax><ymax>180</ymax></bndbox></object>
+</annotation>""",
+        encoding="utf-8",
+    )
+    splits, _ = discover_rdd2022_samples(tmp_path)
+    all_samples = splits["train"] + splits["val"] + splits["test"]
+    ds = Rdd2022DetectionDataset(all_samples, img_size=256, augment=False)
+    x, tgt = ds[0]
+    assert tuple(x.shape) == (3, 256, 256)
+    assert len(tgt["boxes"]) == 1
+    assert tgt["class_labels"][0].item() in range(len(RDD2022_CLASSES))

@@ -28,6 +28,7 @@ from app.vsi import (
     compute_grid_dispersion,
     compute_road_vsi,
     compute_waste_vsi,
+    extract_detection_objects,
     extract_mask_objects,
     extract_mask_objects_with_union,
     laplacian_sharpness,
@@ -257,7 +258,18 @@ def _run_road_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> 
         conf_threshold=spec.confidence_threshold,
         min_component_pixels=spec.min_component_pixels,
     )
+    return _road_assessment_payload(category, spec, orig_w, orig_h, qa, objects, union_orig, largest_orig)
 
+def _road_assessment_payload(
+    category: str,
+    spec: ModelSpec,
+    orig_w: int,
+    orig_h: int,
+    qa: Any,
+    objects: list[dict[str, Any]],
+    union_orig: int,
+    largest_orig: int,
+) -> dict[str, Any]:
     if not objects or union_orig <= 0:
         return {
             "schema_version": "1.0",
@@ -318,6 +330,80 @@ def _run_road_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> 
             f"VSI {vsi}/100 - indikatif, keputusan akhir di operator)."
         ),
     }
+
+
+def _run_road_detection(raw_bytes: bytes, category: str, spec: ModelSpec) -> dict[str, Any]:
+    mod_h, mod_w = spec.input_size
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb = ImageOps.exif_transpose(img).convert("RGB")
+            orig_w, orig_h = rgb.size
+    except Exception as exc:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": None,
+            "objects": [],
+            "features": None,
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": ["invalid_image"],
+            "explanation": f"Gambar tidak dapat didekode: {type(exc).__name__}",
+        }
+
+    qa = assess_image_quality_and_roi(rgb, model_h=mod_h, model_w=mod_w, min_dim=128)
+    if not qa.passed:
+        return {
+            "schema_version": "1.0",
+            "category": category,
+            "model_version": spec.model_version,
+            "scoring_version": spec.scoring_version,
+            "license_status": spec.license_status,
+            "status": "unable_to_assess",
+            "image": {"width": orig_w, "height": orig_h},
+            "objects": [],
+            "features": {
+                "roi_pixels": qa.roi_pixels_orig,
+                "roi_method": "heuristic_road_band_v1",
+                "road_roi_ratio": qa.road_roi_ratio,
+                "sharpness": round(qa.sharpness, 2),
+                "mean_luma": round(qa.mean_luma, 2),
+            },
+            "visual_score": None,
+            "vsi_components": None,
+            "quality_flags": qa.flags,
+            "explanation": qa.explanation or "Kualitas gambar tidak memenuhi syarat penilaian AI.",
+        }
+
+    resized = rgb.resize((mod_w, mod_h), Image.Resampling.BILINEAR)
+    arr = np.asarray(resized, dtype=np.float32) / 255.0
+    if spec.mean and spec.std:
+        mean = np.asarray(spec.mean, dtype=np.float32).reshape(1, 1, 3)
+        std = np.asarray(spec.std, dtype=np.float32).reshape(1, 1, 3)
+        arr = (arr - mean) / std
+    nchw = np.transpose(arr, (2, 0, 1))[None, ...].astype(np.float32)
+
+    out_names = spec.output_names or [spec.output_name, "pred_boxes"]
+    sess = spec.get_session()
+    outputs = sess.run(out_names, {spec.input_name: nchw})
+    logits_qc = np.asarray(outputs[0])[0]
+    boxes_q4 = np.asarray(outputs[1])[0]
+
+    det_mask = qa.detection_mask_model if qa.detection_mask_model is not None else qa.roi_mask_model
+    objects, union_orig, largest_orig = extract_detection_objects(
+        logits_qc=logits_qc,
+        boxes_q4=boxes_q4,
+        roi_mask=det_mask,
+        labels=spec.labels,
+        orig_w=orig_w,
+        orig_h=orig_h,
+        conf_threshold=spec.confidence_threshold,
+    )
+    return _road_assessment_payload(category, spec, orig_w, orig_h, qa, objects, union_orig, largest_orig)
 
 
 def _run_waste_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> dict[str, Any]:
@@ -477,6 +563,8 @@ def run_onnx_on_bytes(raw_bytes: bytes, category: str, model_version: str) -> di
         return _run_m0_synthetic_poc(raw_bytes, category, spec)
     if spec.kind == "waste_segmentation_onnx":
         return _run_waste_segmentation(raw_bytes, category, spec)
+    if spec.kind == "road_detection_onnx":
+        return _run_road_detection(raw_bytes, category, spec)
     return _run_road_segmentation(raw_bytes, category, spec)
 
 

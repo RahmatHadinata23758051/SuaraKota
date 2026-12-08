@@ -1,0 +1,14 @@
+# Permissive dependencies only for RDD2022 RT-DETR training & ONNX export (Apache-2.0 / MIT / BSD-3, zero AGPL)
+torch>=2.3.0
+torchvision>=0.18.0
+transformers>=4.46.0
+accelerate>=0.34.0
+albumentations>=1.4.0
+onnx>=1.16.0
+onnxscript>=0.1.0
+onnxruntime>=1.18.0
+pillow>=10.3.0
+numpy>=1.26.0
+pyyaml>=6.0.1
+scipy>=1.13.0
+tqdm>=4.66.0
