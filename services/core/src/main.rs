@@ -1,3 +1,4 @@
+mod analytics_handlers;
 mod citizen_handlers;
 mod foundation_handlers;
 mod handlers;
@@ -39,6 +40,11 @@ fn api_routes(route: &mut Router) {
         route.get(
             "/me/reopen-requests",
             citizen_handlers::list_my_reopen_requests,
+        );
+        route.get("/me/notifications", citizen_handlers::list_my_notifications);
+        route.post(
+            "/me/notifications/{id}/read",
+            citizen_handlers::mark_notification_read,
         );
         route.post("/media/staged", handlers::stage_media);
         route.get("/media/{id}", handlers::get_media);
@@ -83,7 +89,34 @@ fn api_routes(route: &mut Router) {
             "/ops/reopen-requests/{id}/decision",
             ops_handlers::decide_reopen_request,
         );
-        route.get("/analytics/overview", handlers::analytics_overview);
+        route.get(
+            "/analytics/overview",
+            analytics_handlers::analytics_overview,
+        );
+        route.get(
+            "/analytics/timeseries",
+            analytics_handlers::analytics_timeseries,
+        );
+        route.get(
+            "/analytics/categories",
+            analytics_handlers::analytics_categories,
+        );
+        route.get(
+            "/analytics/geospatial",
+            analytics_handlers::analytics_geospatial,
+        );
+        route.get(
+            "/analytics/operators",
+            analytics_handlers::analytics_operators,
+        );
+        route.get(
+            "/analytics/incidents/{id}",
+            analytics_handlers::analytics_incident_detail,
+        );
+        route.get(
+            "/analytics/export",
+            analytics_handlers::analytics_export_csv,
+        );
     });
 }
 
