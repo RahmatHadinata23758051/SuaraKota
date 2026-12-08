@@ -127,3 +127,91 @@ def test_internal_inference_with_sha256_check() -> None:
     body = resp.json()
     assert body["status"] == "succeeded"
     assert body["visual_score"] is not None
+
+
+def test_render_annotated_image_outputs_exif_free_jpeg() -> None:
+    import io
+    from app.annotate import render_annotated_image
+
+    ensure_fixtures()
+    raw = VALID_PNG_PATH.read_bytes()
+    with Image.open(io.BytesIO(raw)) as src:
+        src_w, src_h = src.size
+        src_rgb = np.asarray(src.convert("RGB"))
+
+    objects = [
+        {
+            "class": "pothole",
+            "confidence": 0.92,
+            "bbox_xyxy": [10, 12, src_w - 8, src_h - 8],
+            "mask_rle": {
+                "encoding": "coco_row_major_rle_v1",
+                "size": [4, 4],
+                "counts": [5, 6, 5],
+            },
+        }
+    ]
+    out_bytes, out_w, out_h = render_annotated_image(
+        raw_bytes=raw,
+        objects=objects,
+        category="road_damage",
+        visual_score=42.5,
+        model_version="road-pdd2026-v1",
+    )
+    assert out_bytes.startswith(b"\xff\xd8")
+    assert (out_w, out_h) == (src_w, src_h)
+    with Image.open(io.BytesIO(out_bytes)) as ann_img:
+        assert ann_img.size == (src_w, src_h)
+        assert not ann_img.getexif()
+        ann_rgb = np.asarray(ann_img.convert("RGB"))
+    assert not np.array_equal(src_rgb, ann_rgb)
+
+
+def test_internal_inference_uploads_annotated_image_to_s3() -> None:
+    ensure_fixtures()
+    raw = VALID_PNG_PATH.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    uploaded: dict[str, object] = {}
+
+    class FakeBody:
+        def read(self) -> bytes:
+            return raw
+
+    class FakeS3WithPut:
+        def get_object(self, Bucket: str, Key: str):
+            return {"Body": FakeBody()}
+
+        def put_object(self, Bucket: str, Key: str, Body: bytes, ContentType: str):
+            uploaded["Bucket"] = Bucket
+            uploaded["Key"] = Key
+            uploaded["Body"] = Body
+            uploaded["ContentType"] = ContentType
+            return {"ETag": '"mock-etag"'}
+
+    with patch("app.main.get_s3_client", return_value=FakeS3WithPut()):
+        resp = client.post(
+            "/internal/inference",
+            headers={"X-Internal-Service-Token": os.environ["INTERNAL_AI_SERVICE_TOKEN"]},
+            json={
+                "schema_version": "1.0",
+                "job_id": "job-ann-1",
+                "report_id": "rep-ann-1",
+                "category": "road_damage",
+                "model_version": "synthetic-poc-1",
+                "s3_key": "media/valid.png",
+                "sha256": digest,
+            },
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert uploaded["Key"] == "annotated/rep-ann-1/job-ann-1.jpg"
+    assert uploaded["ContentType"] == "image/jpeg"
+    ann_body = uploaded["Body"]
+    assert isinstance(ann_body, bytes) and ann_body.startswith(b"\xff\xd8")
+    ann_meta = body["annotated_image"]
+    assert ann_meta is not None
+    assert ann_meta["s3_key"] == "annotated/rep-ann-1/job-ann-1.jpg"
+    assert ann_meta["sha256"] == hashlib.sha256(ann_body).hexdigest()
+    assert ann_meta["mime"] == "image/jpeg"
+    assert ann_meta["bytes"] == len(ann_body)
+    assert ann_meta["width"] > 0 and ann_meta["height"] > 0

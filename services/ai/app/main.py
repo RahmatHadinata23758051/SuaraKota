@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import io
+import logging
 import os
 import re
 from pathlib import Path
@@ -19,6 +20,7 @@ import onnxruntime as ort
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
 
+from app.annotate import render_annotated_image
 from app.registry import ModelRegistry, ModelSpec
 from app.vsi import (
     assess_image_quality_and_roi,
@@ -528,4 +530,39 @@ def internal_inference(
     if digest.lower() != req.sha256.lower():
         raise HTTPException(status_code=422, detail="Media SHA-256 mismatch")
 
-    return run_onnx_on_bytes(raw_bytes, req.category, req.model_version)
+    result = run_onnx_on_bytes(raw_bytes, req.category, req.model_version)
+    result["annotated_image"] = None
+
+    if result.get("status") == "succeeded" and result.get("objects"):
+        try:
+            ann_bytes, ann_w, ann_h = render_annotated_image(
+                raw_bytes=raw_bytes,
+                objects=result["objects"],
+                category=req.category,
+                visual_score=result.get("visual_score"),
+                model_version=str(result.get("model_version", req.model_version)),
+            )
+            ann_sha256 = hashlib.sha256(ann_bytes).hexdigest()
+            ann_key = f"annotated/{req.report_id}/{req.job_id}.jpg"
+            s3.put_object(
+                Bucket=S3_BUCKET,
+                Key=ann_key,
+                Body=ann_bytes,
+                ContentType="image/jpeg",
+            )
+            result["annotated_image"] = {
+                "s3_key": ann_key,
+                "sha256": ann_sha256,
+                "mime": "image/jpeg",
+                "bytes": len(ann_bytes),
+                "width": ann_w,
+                "height": ann_h,
+            }
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Failed to render or upload annotated AI image for job=%s: %s",
+                req.job_id,
+                exc,
+            )
+
+    return result

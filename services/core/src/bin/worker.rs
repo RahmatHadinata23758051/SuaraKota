@@ -9,6 +9,16 @@ use suarakota_core::config::CoreConfig;
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
+struct AnnotatedImageMeta {
+    s3_key: String,
+    sha256: String,
+    mime: String,
+    bytes: i64,
+    width: i32,
+    height: i32,
+}
+
+#[derive(Debug, Deserialize)]
 struct AiResponse {
     model_version: String,
     scoring_version: Option<String>,
@@ -18,6 +28,7 @@ struct AiResponse {
     quality_flags: Option<serde_json::Value>,
     visual_score: Option<f64>,
     vsi_components: Option<serde_json::Value>,
+    annotated_image: Option<AnnotatedImageMeta>,
     error_code: Option<String>,
     explanation: String,
 }
@@ -172,18 +183,39 @@ async fn process_one_job(pool: &PgPool, http: &Client, cfg: &CoreConfig) -> Resu
                 enriched_features = Some(serde_json::Value::Object(map));
             }
 
+            let annotated_media_id: Option<Uuid> = if let Some(ann) = &ai.annotated_image {
+                sqlx::query_scalar(
+                    "SELECT app.register_ai_annotated_media($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                )
+                .bind(report_id)
+                .bind(incident_id)
+                .bind(input_media_id)
+                .bind(&ann.s3_key)
+                .bind(&ann.sha256)
+                .bind(&ann.mime)
+                .bind(ann.bytes)
+                .bind(ann.width)
+                .bind(ann.height)
+                .fetch_optional(&mut *commit_tx)
+                .await
+                .map_err(|e| format!("worker annotated media register failed: {e}"))?
+            } else {
+                None
+            };
+
             let inserted_assessment_id: Option<Uuid> = sqlx::query_scalar(
                 r#"
                 INSERT INTO app.assessments
-                    (report_id, input_media_id, model_version_id, model_version, status, features, objects, quality_flags, error_code, visual_score, explanation, job_id, fencing_token)
+                    (report_id, input_media_id, annotated_media_id, model_version_id, model_version, status, features, objects, quality_flags, error_code, visual_score, explanation, job_id, fencing_token)
                 VALUES
-                    ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                    ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                 ON CONFLICT (job_id) DO NOTHING
                 RETURNING id
                 "#,
             )
             .bind(report_id)
             .bind(input_media_id)
+            .bind(annotated_media_id)
             .bind(model_version_id)
             .bind(&ai.model_version)
             .bind(&ai.status)

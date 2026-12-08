@@ -545,7 +545,7 @@ pub async fn ops_incident_detail(
 
     let media_rows = sqlx::query(
         r#"
-        SELECT DISTINCT m.id, m.report_id, m.incident_id, m.reopen_request_id,
+        SELECT DISTINCT m.id, m.report_id, m.incident_id, m.reopen_request_id, m.derivative_of,
                m.kind, m.moderation_state, m.width, m.height, m.created_at
         FROM app.media m
         LEFT JOIN app.reports r ON r.id = m.report_id
@@ -568,6 +568,7 @@ pub async fn ops_incident_detail(
                 "report_id": m.get::<Option<Uuid>, _>("report_id"),
                 "incident_id": m.get::<Option<Uuid>, _>("incident_id"),
                 "reopen_request_id": m.get::<Option<Uuid>, _>("reopen_request_id"),
+                "derivative_of": m.get::<Option<Uuid>, _>("derivative_of"),
                 "kind": m.get::<String, _>("kind"),
                 "moderation_state": m.get::<String, _>("moderation_state"),
                 "width": m.get::<i32, _>("width"),
@@ -676,7 +677,8 @@ pub async fn ops_incident_detail(
 
     let assessment_rows = sqlx::query(
         r#"
-        SELECT a.id, a.report_id, a.model_version, a.status, a.visual_score,
+        SELECT a.id, a.report_id, a.input_media_id, a.annotated_media_id,
+               a.model_version, a.status, a.visual_score,
                a.features, a.objects, a.quality_flags, a.explanation,
                to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at
         FROM app.assessments a
@@ -693,9 +695,13 @@ pub async fn ops_incident_detail(
     let assessments: Vec<serde_json::Value> = assessment_rows
         .into_iter()
         .map(|ar| {
+            let annotated_media_id: Option<Uuid> = ar.get("annotated_media_id");
             serde_json::json!({
                 "id": ar.get::<Uuid, _>("id"),
                 "report_id": ar.get::<Uuid, _>("report_id"),
+                "input_media_id": ar.get::<Option<Uuid>, _>("input_media_id"),
+                "annotated_media_id": annotated_media_id,
+                "annotated_media_url": annotated_media_id.map(|id| format!("/api/v1/media/{id}")),
                 "model_version": ar.get::<String, _>("model_version"),
                 "status": ar.get::<String, _>("status"),
                 "visual_score": ar.get::<Option<f64>, _>("visual_score"),
@@ -1326,6 +1332,27 @@ pub async fn moderate_media(
         );
     }
 
+    if !attach_proof
+        && let Err(e) = sqlx::query(
+            r#"
+            UPDATE app.media
+            SET moderation_state = $1, approved_by = $2, approved_at = now(), updated_at = now()
+            WHERE derivative_of = $3 AND kind = 'ai_annotated'
+            "#,
+        )
+        .bind(decision)
+        .bind(&actor.subject)
+        .bind(media_id)
+        .execute(&mut *tx)
+        .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to sync annotated media moderation: {e}"),
+        );
+    }
+
     let corr = Uuid::new_v4();
     if let Err(resp) = insert_audit(
         &mut tx,
@@ -1471,7 +1498,7 @@ pub async fn verify_incident(
             r#"
             UPDATE app.media m
             SET moderation_state = 'approved', approved_by = $1, approved_at = now(), updated_at = now()
-            WHERE m.id = ANY($2)
+            WHERE (m.id = ANY($2) OR (m.derivative_of = ANY($2) AND m.kind = 'ai_annotated'))
               AND (
                   m.incident_id = $3
                   OR EXISTS (SELECT 1 FROM app.reports r WHERE r.id = m.report_id AND r.incident_id = $3)

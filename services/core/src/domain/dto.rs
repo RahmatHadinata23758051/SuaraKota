@@ -147,6 +147,8 @@ pub struct CitizenMediaRefDto {
     pub moderation_state: String,
     pub width: i32,
     pub height: i32,
+    pub derivative_of: Option<Uuid>,
+    pub annotated_media_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]

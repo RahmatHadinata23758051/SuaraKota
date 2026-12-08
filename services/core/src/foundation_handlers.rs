@@ -402,6 +402,15 @@ pub async fn get_public_incident_detail(
               m.incident_id = $1
               OR (r.incident_id = $1 AND r.review_state = 'accepted')
           )
+          AND NOT (
+              m.kind = 'report_photo'
+              AND EXISTS (
+                  SELECT 1 FROM app.media d
+                  WHERE d.derivative_of = m.id
+                    AND d.kind = 'ai_annotated'
+                    AND d.moderation_state = 'approved'
+              )
+          )
         ORDER BY m.created_at ASC
         "#,
     )

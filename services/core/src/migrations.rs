@@ -10,6 +10,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0002_m6_observer_notifications",
         include_str!("../migrations/0002_m6_observer_notifications.up.sql"),
     ),
+    (
+        "0003_ai_annotated_media_worker_grants",
+        include_str!("../migrations/0003_ai_annotated_media_worker_grants.up.sql"),
+    ),
 ];
 
 fn sql_checksum(sql: &str) -> String {

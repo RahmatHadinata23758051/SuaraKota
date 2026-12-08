@@ -240,10 +240,18 @@ pub async fn get_my_report_detail(
 
     let media_rows = sqlx::query(
         r#"
-        SELECT id, kind, moderation_state, width, height
-        FROM app.media
-        WHERE report_id = $1 AND owner_subject = $2
-        ORDER BY created_at ASC
+        SELECT m.id, m.kind, m.moderation_state, m.width, m.height, m.derivative_of,
+               (
+                   SELECT d.id
+                   FROM app.media d
+                   WHERE d.derivative_of = m.id
+                     AND d.kind = 'ai_annotated'
+                   ORDER BY d.created_at DESC
+                   LIMIT 1
+               ) AS annotated_media_id
+        FROM app.media m
+        WHERE m.report_id = $1 AND m.owner_subject = $2
+        ORDER BY m.created_at ASC
         "#,
     )
     .bind(report_id)
@@ -260,6 +268,8 @@ pub async fn get_my_report_detail(
                 moderation_state: m.get("moderation_state"),
                 width: m.get("width"),
                 height: m.get("height"),
+                derivative_of: m.get("derivative_of"),
+                annotated_media_id: m.get("annotated_media_id"),
             })
             .collect(),
         Err(e) => {
