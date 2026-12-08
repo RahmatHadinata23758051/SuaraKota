@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "../components/AppShell";
+import { AiAssessmentViewer } from "../components/AiAssessmentViewer";
 import { setAccessToken } from "../lib/auth";
 import { HomePage } from "../routes/HomePage";
 import { NotificationsPage } from "../routes/NotificationsPage";
@@ -260,5 +261,59 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
     await waitFor(() =>
       expect(screen.getByRole("link", { name: /Buka Antrean Operasional/i })).toBeInTheDocument()
     );
+  });
+
+  it("renders visual bounding box SVG overlay and toggles for AI objects in AiAssessmentViewer", async () => {
+    vi.stubGlobal("URL", {
+      ...URL,
+      createObjectURL: vi.fn(() => "blob:http://localhost/mock-image"),
+      revokeObjectURL: vi.fn(),
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Blob(["mock-jpeg"], { type: "image/jpeg" }), { status: 200 }))
+    );
+
+    render(
+      <AiAssessmentViewer
+        media={{ id: "media-jfif-1", width: 600, height: 338, kind: "citizen_evidence" }}
+        assessment={{
+          id: "assess-1",
+          report_id: "rep-1",
+          model_version: "road-pdd2026-v1",
+          status: "succeeded",
+          visual_score: 30.66,
+          features: { road_roi_ratio: 0.962 },
+          objects: [
+            {
+              class: "pothole",
+              confidence: 0.9138,
+              bbox_xyxy: [268, 284, 361, 311],
+              area_pixels: 1133,
+              mask_rle: { encoding: "coco_row_major_rle_v1", size: [512, 512], counts: [100, 10, 262034] },
+            },
+          ],
+          quality_flags: [],
+          explanation: "Terdeteksi 1 area indikatif kerusakan jalan.",
+          created_at: "2026-12-08T03:07:55Z",
+        }}
+      />
+    );
+
+    expect(screen.getByText(/Visualisasi Deteksi AI \(1 objek\)/i)).toBeInTheDocument();
+    const boxToggle = screen.getByRole("button", { name: /Kotak Deteksi/i });
+    expect(boxToggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /Mask Segmentasi/i })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
+
+    const svgOverlay = await waitFor(() => screen.getByLabelText(/Overlay kotak deteksi AI/i));
+    expect(svgOverlay).toHaveAttribute("viewBox", "0 0 600 338");
+    expect(screen.getByText(/pothole 91%/i)).toBeInTheDocument();
+
+    fireEvent.click(boxToggle);
+    expect(boxToggle).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByLabelText(/Overlay kotak deteksi AI/i)).not.toBeInTheDocument();
   });
 });

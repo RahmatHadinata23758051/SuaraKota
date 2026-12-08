@@ -1,24 +1,27 @@
 :root {
-  /* Calm civic palette — high contrast WCAG 2.2 AA */
+  /* Calm civic palette — high contrast WCAG 2.2 AA/AAA */
   --sk-bg: #f8fafc;
   --sk-surface: #ffffff;
   --sk-surface-muted: #f1f5f9;
-  --sk-border: #cbd5e1;
+  --sk-border: #e2e8f0;
+  --sk-border-strong: #cbd5e1;
   --sk-ink: #0f172a;
   --sk-ink-muted: #475569;
 
   --sk-primary: #0f4c5c;
   --sk-primary-hover: #0a3642;
+  --sk-primary-soft: #ecfeff;
   --sk-primary-ink: #ffffff;
+  --sk-accent: #0369a1;
   --sk-focus: #0284c7;
 
   /* Status tokens */
-  --sk-status-submitted-bg: #e2e8f0;
+  --sk-status-submitted-bg: #f1f5f9;
   --sk-status-submitted-fg: #1e293b;
   --sk-status-review-bg: #fef3c7;
   --sk-status-review-fg: #92400e;
-  --sk-status-verified-bg: #dbeafe;
-  --sk-status-verified-fg: #1e40af;
+  --sk-status-verified-bg: #e0f2fe;
+  --sk-status-verified-fg: #075985;
   --sk-status-progress-bg: #e0e7ff;
   --sk-status-progress-fg: #3730a3;
   --sk-status-resolved-bg: #dcfce7;
@@ -26,8 +29,12 @@
   --sk-status-rejected-bg: #fee2e2;
   --sk-status-rejected-fg: #991b1b;
 
-  /* Typography & layout */
-  --sk-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --sk-radius: 0.5rem;
+  /* Elevation & shape */
+  --sk-shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.05);
+  --sk-shadow-md: 0 4px 12px -2px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.04);
+  --sk-radius: 0.625rem;
   --sk-touch-min: 44px;
+
+  /* Typography */
+  --sk-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }

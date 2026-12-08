@@ -1,4 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
+import { LogIn, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { signInEmail, verifyTotpCode } from "../lib/auth";
@@ -51,12 +52,16 @@ export function LoginPage() {
   }
 
   return (
-    <div className="mx-auto max-w-md rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
-      <h1 className="text-xl font-bold">Masuk ke SuaraKota</h1>
-      <p className="mt-1 text-sm text-[var(--sk-ink-muted)]">
-        Gunakan akun warga yang sudah memverifikasi email, atau akun petugas internal dengan MFA
-        TOTP.
-      </p>
+    <div className="mx-auto max-w-md sk-card p-6 space-y-4">
+      <div className="space-y-1">
+        <h1 className="inline-flex items-center gap-2 text-xl font-bold text-[var(--sk-ink)]">
+          <LogIn className="h-5 w-5 text-[var(--sk-primary)]" aria-hidden="true" />
+          Masuk ke SuaraKota
+        </h1>
+        <p className="text-sm text-[var(--sk-ink-muted)]">
+          Gunakan akun warga yang sudah memverifikasi email, atau akun petugas internal.
+        </p>
+      </div>
 
       {errorMsg && (
         <div role="alert" className="mt-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">
@@ -65,8 +70,11 @@ export function LoginPage() {
       )}
 
       {successMsg && (
-        <div role="status" className="mt-4 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900 space-y-2">
-          <p>{successMsg}</p>
+        <div role="status" className="rounded-lg border border-emerald-300 bg-emerald-50 p-3.5 text-sm text-emerald-950 space-y-2">
+          <p className="inline-flex items-center gap-1.5 font-medium">
+            <ShieldCheck className="h-4 w-4 text-emerald-700" aria-hidden="true" />
+            {successMsg}
+          </p>
           <div className="flex flex-wrap gap-2 text-xs font-semibold">
             <Link to="/lapor" className="underline">
               Lapor Masalah

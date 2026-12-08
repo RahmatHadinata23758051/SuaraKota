@@ -204,6 +204,8 @@ export interface OpsQueueItem {
   unknown_score: boolean;
   critical_flag: boolean;
   report_count: number;
+  distinct_accepted_citizens?: number;
+  elapsed_open_days?: number;
   pending_reopen_count: number;
   created_at: string;
 }
@@ -263,6 +265,11 @@ export interface OpsAssessment {
     bbox_xyxy?: number[];
     area_pixels?: number;
     mask_ref?: string;
+    mask_rle?: {
+      encoding?: string;
+      size?: [number, number];
+      counts?: number[];
+    };
   }> | null;
   quality_flags: string[] | null;
   explanation: string;

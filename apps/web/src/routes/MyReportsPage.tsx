@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { ClipboardList, PlusCircle } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge";
 import { ApiRequestError, getMyReports } from "../lib/api";
 
@@ -50,21 +51,25 @@ export function MyReportsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
-        <div>
-          <h1 className="text-xl font-bold">Riwayat Laporan Saya</h1>
-          <p className="mt-1 text-sm text-[var(--sk-ink-muted)]">
+      <div className="sk-card flex flex-wrap items-center justify-between gap-3 p-6">
+        <div className="space-y-1">
+          <h1 className="inline-flex items-center gap-2 text-xl font-bold text-[var(--sk-ink)]">
+            <ClipboardList className="h-5 w-5 text-[var(--sk-primary)]" aria-hidden="true" />
+            Riwayat Laporan Saya
+          </h1>
+          <p className="text-sm text-[var(--sk-ink-muted)]">
             Hanya Anda yang dapat melihat daftar laporan pribadi ini, termasuk laporan yang masih
             menunggu tinjauan atau ditolak beserta alasannya.
           </p>
         </div>
         <Link to="/lapor" className="sk-btn-primary">
+          <PlusCircle className="h-4 w-4" aria-hidden="true" />
           Buat Laporan Baru
         </Link>
       </div>
 
       {items.length === 0 ? (
-        <div className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 text-center text-sm text-[var(--sk-ink-muted)]">
+        <div className="sk-card p-8 text-center text-sm text-[var(--sk-ink-muted)]">
           Anda belum pernah mengirim laporan.
         </div>
       ) : (
@@ -72,7 +77,7 @@ export function MyReportsPage() {
           {items.map((rpt) => (
             <li
               key={rpt.report_id}
-              className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-4 space-y-2"
+              className="sk-card p-4 space-y-2 transition-colors hover:border-slate-300"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>

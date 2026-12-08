@@ -273,15 +273,15 @@ export function ReportCreatePage() {
 
   return (
     <form onSubmit={handleSubmit} className="mx-auto max-w-3xl space-y-6">
-      <div className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
-        <h1 className="text-xl font-bold">Buat Laporan Masalah Kota</h1>
-        <p className="mt-1 text-sm text-[var(--sk-ink-muted)]">
+      <div className="sk-card p-6 space-y-1">
+        <h1 className="text-xl font-bold text-[var(--sk-ink)]">Buat Laporan Masalah Kota</h1>
+        <p className="text-sm text-[var(--sk-ink-muted)]">
           Foto dikirim ke penyimpanan privat dan metadata lokasi EXIF otomatis dihapus dari
           turunan publik.
         </p>
       </div>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-4">
+      <section className="sk-card p-6 space-y-4">
         <h2 className="text-base font-semibold">1. Kategori & Lokasi Kejadian</h2>
 
         <div>
@@ -364,7 +364,7 @@ export function ReportCreatePage() {
         </div>
       </section>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-4">
+      <section className="sk-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold">2. Cek Kandidat Insiden Terdekat (Opsional)</h2>
@@ -448,7 +448,7 @@ export function ReportCreatePage() {
         </fieldset>
       </section>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-4">
+      <section className="sk-card p-6 space-y-4">
         <h2 className="text-base font-semibold">3. Foto Bukti & Keterangan</h2>
 
         <div>

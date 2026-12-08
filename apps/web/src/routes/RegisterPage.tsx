@@ -1,3 +1,4 @@
+import { UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { signUpCitizen } from "../lib/auth";
 
@@ -30,11 +31,16 @@ export function RegisterPage() {
   }
 
   return (
-    <div className="mx-auto max-w-md rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
-      <h1 className="text-xl font-bold">Daftar Akun Warga</h1>
-      <p className="mt-1 text-sm text-[var(--sk-ink-muted)]">
-        Akun baru memiliki peran warga. Verifikasi dilakukan melalui tautan email, bukan SMS OTP.
-      </p>
+    <div className="mx-auto max-w-md sk-card p-6 space-y-4">
+      <div className="space-y-1">
+        <h1 className="inline-flex items-center gap-2 text-xl font-bold text-[var(--sk-ink)]">
+          <UserPlus className="h-5 w-5 text-[var(--sk-primary)]" aria-hidden="true" />
+          Daftar Akun Warga
+        </h1>
+        <p className="text-sm text-[var(--sk-ink-muted)]">
+          Akun baru memiliki peran warga. Verifikasi dilakukan melalui tautan email, bukan SMS OTP.
+        </p>
+      </div>
 
       {errorMsg && (
         <div role="alert" className="mt-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">

@@ -259,7 +259,7 @@ export async function getMyReopenRequests(): Promise<CitizenReopenSummary[]> {
 }
 
 export async function getOpsQueue(): Promise<OpsQueueItem[]> {
-  return authJson<OpsQueueItem[]>("/api/v1/ops/queue?limit=50", "GET");
+  return authJson<OpsQueueItem[]>("/api/v1/ops/queue?limit=100", "GET");
 }
 
 export async function getMyAssignments(): Promise<OpsAssignmentSummary[]> {

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { Bell } from "lucide-react";
 import { useState } from "react";
 import { ApiRequestError, getMyNotifications, markNotificationRead } from "../lib/api";
 
@@ -70,10 +71,13 @@ export function NotificationsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
-        <div>
-          <h1 className="text-xl font-bold">Notifikasi In-App</h1>
-          <p className="mt-1 text-sm text-[var(--sk-ink-muted)]">
+      <div className="sk-card flex flex-wrap items-center justify-between gap-3 p-6">
+        <div className="space-y-1">
+          <h1 className="inline-flex items-center gap-2 text-xl font-bold text-[var(--sk-ink)]">
+            <Bell className="h-5 w-5 text-[var(--sk-primary)]" aria-hidden="true" />
+            Notifikasi In-App
+          </h1>
+          <p className="text-sm text-[var(--sk-ink-muted)]">
             Pembaruan status resmi terkait laporan atau pengajuan reopen Anda.{" "}
             <span className="font-semibold text-[var(--sk-ink)]">
               Belum dibaca: {unreadCount}

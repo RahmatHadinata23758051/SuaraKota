@@ -6,6 +6,7 @@
     font-family: var(--sk-font-sans);
     background-color: var(--sk-bg);
     color: var(--sk-ink);
+    line-height: 1.55;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -13,32 +14,57 @@
   button:focus-visible,
   input:focus-visible,
   select:focus-visible,
-  textarea:focus-visible {
+  textarea:focus-visible,
+  summary:focus-visible {
     outline: 3px solid var(--sk-focus);
     outline-offset: 2px;
   }
+}
+
+.sk-card {
+  background-color: var(--sk-surface);
+  border: 1px solid var(--sk-border);
+  border-radius: var(--sk-radius);
+  box-shadow: var(--sk-shadow-sm);
+}
+
+.sk-card-muted {
+  background-color: var(--sk-surface-muted);
+  border: 1px solid var(--sk-border);
+  border-radius: calc(var(--sk-radius) - 0.125rem);
+}
+
+.sk-label {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--sk-ink);
 }
 
 .sk-btn-primary {
   min-height: var(--sk-touch-min);
   background-color: var(--sk-primary);
   color: var(--sk-primary-ink);
+  border: 1px solid transparent;
   border-radius: var(--sk-radius);
-  padding: 0.625rem 1rem;
+  padding: 0.625rem 1.125rem;
+  font-size: 0.875rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
   cursor: pointer;
+  transition: background-color 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
 }
 
 .sk-btn-primary:hover:not(:disabled) {
   background-color: var(--sk-primary-hover);
+  box-shadow: var(--sk-shadow-sm);
 }
 
 .sk-btn-primary:disabled {
-  opacity: 0.6;
+  opacity: 0.58;
   cursor: not-allowed;
 }
 
@@ -46,15 +72,53 @@
   min-height: var(--sk-touch-min);
   background-color: var(--sk-surface);
   color: var(--sk-ink);
-  border: 1px solid var(--sk-border);
+  border: 1px solid var(--sk-border-strong);
   border-radius: var(--sk-radius);
   padding: 0.625rem 1rem;
+  font-size: 0.875rem;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
   cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+
+.sk-btn-secondary:hover:not(:disabled) {
+  background-color: var(--sk-surface-muted);
+  border-color: #94a3b8;
+}
+
+.sk-btn-secondary:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
+}
+
+.sk-btn-danger {
+  min-height: var(--sk-touch-min);
+  background-color: #991b1b;
+  color: #ffffff;
+  border: 1px solid transparent;
+  border-radius: var(--sk-radius);
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+.sk-btn-danger:hover:not(:disabled) {
+  background-color: #7f1d1d;
+}
+
+.sk-btn-danger:disabled {
+  opacity: 0.58;
+  cursor: not-allowed;
 }
 
 .sk-input {
@@ -62,9 +126,19 @@
   width: 100%;
   background-color: var(--sk-surface);
   color: var(--sk-ink);
-  border: 1px solid var(--sk-border);
+  border: 1px solid var(--sk-border-strong);
   border-radius: var(--sk-radius);
   padding: 0.5rem 0.75rem;
+  font-size: 0.9375rem;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.sk-input:focus {
+  border-color: var(--sk-accent);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 @media (prefers-reduced-motion: reduce) {

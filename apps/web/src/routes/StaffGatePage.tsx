@@ -81,7 +81,7 @@ export function StaffGatePage() {
   }
 
   return (
-    <div className="mx-auto max-w-xl rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-4">
+    <div className="mx-auto max-w-xl sk-card p-6 space-y-4">
       <h1 className="text-xl font-bold">Pemeriksaan Akses Internal & MFA Sesi</h1>
       <p className="text-sm text-[var(--sk-ink-muted)]">
         Akses operator dan observer diverifikasi langsung terhadap sesi aktif dan jaminan MFA di
