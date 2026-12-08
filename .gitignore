@@ -40,6 +40,8 @@ minio-data/
 coverage/
 playwright-report/
 test-results/
+backups/
+.playwright-mcp/
 
 .agent/
 docs/
