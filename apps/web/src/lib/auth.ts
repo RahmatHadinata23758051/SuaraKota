@@ -68,6 +68,44 @@ export async function signInEmail(email: string, password: string): Promise<Sign
   return { twoFactorRedirect: Boolean(data.twoFactorRedirect) };
 }
 
+export interface EnableTwoFactorResult {
+  totpURI: string;
+  secret: string;
+  backupCodes: string[];
+}
+
+export async function enableTwoFactor(password: string): Promise<EnableTwoFactorResult> {
+  const res = await fetch("/api/auth/two-factor/enable", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseAuthError(res));
+  }
+  const data = (await res.json()) as {
+    totpURI?: string;
+    backupCodes?: string[];
+  };
+  const totpURI = data.totpURI ?? "";
+  let secret = "";
+  if (totpURI) {
+    try {
+      const parsed = new URL(totpURI);
+      secret = parsed.searchParams.get("secret") ?? "";
+    } catch {
+      const m = /secret=([^&]+)/i.exec(totpURI);
+      secret = m ? decodeURIComponent(m[1]) : "";
+    }
+  }
+  return {
+    totpURI,
+    secret,
+    backupCodes: Array.isArray(data.backupCodes) ? data.backupCodes : [],
+  };
+}
+
 export async function verifyTotpCode(code: string): Promise<void> {
   const res = await fetch("/api/auth/two-factor/verify-totp", {
     method: "POST",

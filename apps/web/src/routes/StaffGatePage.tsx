@@ -1,10 +1,23 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
+import { useState, type FormEvent } from "react";
 import { ApiRequestError, getActorContext } from "../lib/api";
-import { signOutSession } from "../lib/auth";
+import {
+  enableTwoFactor,
+  signOutSession,
+  verifyTotpCode,
+  type EnableTwoFactorResult,
+} from "../lib/auth";
 
 export function StaffGatePage() {
   const queryClient = useQueryClient();
+  const [mfaPassword, setMfaPassword] = useState("");
+  const [totpSetup, setTotpSetup] = useState<EnableTwoFactorResult | null>(null);
+  const [totpCode, setTotpCode] = useState("");
+  const [mfaError, setMfaError] = useState<string | null>(null);
+  const [mfaStatus, setMfaStatus] = useState<string | null>(null);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [mfaPending, setMfaPending] = useState(false);
 
   const actorQuery = useQuery({
     queryKey: ["me-context"],
@@ -12,7 +25,57 @@ export function StaffGatePage() {
     retry: false,
   });
 
+  async function handleEnableTotp(e: FormEvent) {
+    e.preventDefault();
+    setMfaError(null);
+    setMfaStatus(null);
+    setCopiedSecret(false);
+    setMfaPending(true);
+    try {
+      const setup = await enableTwoFactor(mfaPassword);
+      setTotpSetup(setup);
+      setMfaPassword("");
+    } catch (err) {
+      setMfaError(
+        err instanceof Error ? err.message : "Gagal membuat kunci aktivasi MFA TOTP."
+      );
+    } finally {
+      setMfaPending(false);
+    }
+  }
+
+  async function handleVerifyTotp(e: FormEvent) {
+    e.preventDefault();
+    setMfaError(null);
+    setMfaStatus(null);
+    setMfaPending(true);
+    try {
+      await verifyTotpCode(totpCode.trim());
+      setTotpSetup(null);
+      setTotpCode("");
+      setMfaStatus("MFA TOTP berhasil diaktifkan untuk sesi ini.");
+      await queryClient.invalidateQueries({ queryKey: ["me-context"] });
+    } catch (err) {
+      setMfaError(err instanceof Error ? err.message : "Kode TOTP tidak valid.");
+    } finally {
+      setMfaPending(false);
+    }
+  }
+
+  async function handleCopySecret() {
+    if (!totpSetup?.secret) return;
+    try {
+      await navigator.clipboard.writeText(totpSetup.secret);
+      setCopiedSecret(true);
+    } catch {
+      setCopiedSecret(false);
+    }
+  }
+
   async function handleSignOut() {
+    setTotpSetup(null);
+    setMfaError(null);
+    setMfaStatus(null);
     await signOutSession();
     await queryClient.invalidateQueries({ queryKey: ["me-context"] });
   }
@@ -74,10 +137,127 @@ export function StaffGatePage() {
 
           {(actorQuery.data.role === "operator" || actorQuery.data.role === "observer") &&
             !actorQuery.data.mfa_verified_in_session && (
-              <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
-                Sesi internal Anda belum memiliki verifikasi MFA TOTP aktif. Selesaikan verifikasi TOTP
-                di halaman masuk agar rute internal dapat diakses.
-              </div>
+              <section
+                aria-labelledby="mfa-enroll-heading"
+                className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 space-y-4"
+              >
+                <div>
+                  <h2 id="mfa-enroll-heading" className="font-semibold">
+                    Aktivasi & Verifikasi MFA TOTP
+                  </h2>
+                  <p className="mt-1 text-xs">
+                    Sesi internal Anda belum memiliki verifikasi MFA TOTP aktif. Aktivasi TOTP bisa
+                    langsung dilakukan di sini tanpa keluar dari akun.
+                  </p>
+                </div>
+
+                {mfaError && (
+                  <div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-xs text-red-900">
+                    {mfaError}
+                  </div>
+                )}
+
+                {mfaStatus && (
+                  <div role="status" className="rounded border border-green-300 bg-green-50 p-3 text-xs text-green-900">
+                    {mfaStatus}
+                  </div>
+                )}
+
+                {!totpSetup ? (
+                  <form onSubmit={handleEnableTotp} className="space-y-3">
+                    <div>
+                      <label htmlFor="mfa-enable-password" className="block text-xs font-medium">
+                        Konfirmasi Kata Sandi Akun untuk Buat Kunci TOTP
+                      </label>
+                      <input
+                        id="mfa-enable-password"
+                        type="password"
+                        required
+                        autoComplete="current-password"
+                        value={mfaPassword}
+                        onChange={(e) => setMfaPassword(e.target.value)}
+                        className="sk-input mt-1 bg-white"
+                      />
+                    </div>
+                    <button type="submit" disabled={mfaPending} className="sk-btn-primary text-xs">
+                      {mfaPending ? "Membuat Kunci…" : "Buat Kunci TOTP"}
+                    </button>
+                    <p className="text-xs text-amber-900">
+                      Jika akun Anda sudah mengaktifkan TOTP sebelumnya, silakan{" "}
+                      <Link to="/masuk" className="font-semibold underline">
+                        masuk ulang di halaman masuk
+                      </Link>{" "}
+                      untuk memasukkan kode 6 digit.
+                    </p>
+                  </form>
+                ) : (
+                  <div className="space-y-4 rounded border border-[var(--sk-border)] bg-[var(--sk-surface)] p-4 text-[var(--sk-ink)]">
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold">
+                        1. Masukkan Secret Key ini ke aplikasi Authenticator (Google Authenticator /
+                        Authy / Bitwarden):
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <code className="rounded bg-[var(--sk-surface-muted)] px-2 py-1 font-mono text-xs break-all">
+                          {totpSetup.secret || "(tersedia pada otpauth URI)"}
+                        </code>
+                        {totpSetup.secret && (
+                          <button
+                            type="button"
+                            onClick={handleCopySecret}
+                            className="sk-btn-secondary text-xs"
+                          >
+                            {copiedSecret ? "Tersalin" : "Salin Secret"}
+                          </button>
+                        )}
+                      </div>
+                      <details className="text-xs text-[var(--sk-ink-muted)]">
+                        <summary className="cursor-pointer font-medium">
+                          Lihat otpauth:// URI lengkap
+                        </summary>
+                        <code className="mt-1 block break-all rounded bg-[var(--sk-surface-muted)] p-2 font-mono text-[11px]">
+                          {totpSetup.totpURI}
+                        </code>
+                      </details>
+                    </div>
+
+                    {totpSetup.backupCodes.length > 0 && (
+                      <details className="text-xs text-[var(--sk-ink-muted)]">
+                        <summary className="cursor-pointer font-medium">
+                          Kode Cadangan ({totpSetup.backupCodes.length} kode)
+                        </summary>
+                        <ul className="mt-2 grid grid-cols-2 gap-1 rounded bg-[var(--sk-surface-muted)] p-2 font-mono text-[11px]">
+                          {totpSetup.backupCodes.map((code) => (
+                            <li key={code}>{code}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    )}
+
+                    <form onSubmit={handleVerifyTotp} className="space-y-3 border-t border-[var(--sk-border)] pt-3">
+                      <div>
+                        <label htmlFor="mfa-verify-code" className="block text-xs font-medium">
+                          2. Masukkan Kode Authenticator (6 digit TOTP)
+                        </label>
+                        <input
+                          id="mfa-verify-code"
+                          type="text"
+                          inputMode="numeric"
+                          pattern="[0-9]{6}"
+                          required
+                          placeholder="123456"
+                          value={totpCode}
+                          onChange={(e) => setTotpCode(e.target.value)}
+                          className="sk-input mt-1"
+                        />
+                      </div>
+                      <button type="submit" disabled={mfaPending} className="sk-btn-primary text-xs">
+                        {mfaPending ? "Memverifikasi…" : "Verifikasi & Aktifkan Sesi MFA"}
+                      </button>
+                    </form>
+                  </div>
+                )}
+              </section>
             )}
 
           {(actorQuery.data.role === "operator" || actorQuery.data.role === "observer") &&

@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppShell } from "../components/AppShell";
@@ -8,6 +8,7 @@ import { HomePage } from "../routes/HomePage";
 import { NotificationsPage } from "../routes/NotificationsPage";
 import { ObserverAnalyticsPage } from "../routes/ObserverAnalyticsPage";
 import { ReportCreatePage } from "../routes/ReportCreatePage";
+import { StaffGatePage } from "../routes/StaffGatePage";
 
 vi.mock("@tanstack/react-router", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-router")>(
@@ -197,5 +198,67 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
       ).toBeInTheDocument()
     );
     expect(screen.getByRole("link", { name: /Masuk ke Portal/i })).toBeInTheDocument();
+  });
+
+  it("allows unverified operator to enroll and verify TOTP MFA directly on StaffGatePage", async () => {
+    let mfaVerified = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/api/v1/me/context")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subject: "op-mfa-test",
+                role: "operator",
+                email_verified: true,
+                mfa_verified_in_session: mfaVerified,
+              },
+              meta: { request_id: "r1" },
+            })
+          );
+        }
+        if (url.includes("/api/auth/two-factor/enable")) {
+          return new Response(
+            JSON.stringify({
+              totpURI: "otpauth://totp/SuaraKota:op?secret=JBSWY3DPEHPK3PXP&issuer=SuaraKota",
+              backupCodes: ["11111-22222"],
+            })
+          );
+        }
+        if (url.includes("/api/auth/two-factor/verify-totp")) {
+          mfaVerified = true;
+          return new Response(JSON.stringify({ status: true }));
+        }
+        if (url.includes("/api/auth/token")) {
+          return new Response(JSON.stringify({ token: "eyJhbGciOiJSUzI1NiJ9.fresh.sig" }));
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    renderWithQuery(<StaffGatePage />);
+
+    await waitFor(() =>
+      expect(screen.getByLabelText(/Konfirmasi Kata Sandi Akun untuk Buat Kunci TOTP/i)).toBeInTheDocument()
+    );
+
+    fireEvent.change(
+      screen.getByLabelText(/Konfirmasi Kata Sandi Akun untuk Buat Kunci TOTP/i),
+      { target: { value: "OperatorUji!2026" } }
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Buat Kunci TOTP/i }));
+
+    await waitFor(() => expect(screen.getByText("JBSWY3DPEHPK3PXP")).toBeInTheDocument());
+    fireEvent.change(
+      screen.getByLabelText(/Masukkan Kode Authenticator \(6 digit TOTP\)/i),
+      { target: { value: "123456" } }
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Verifikasi & Aktifkan Sesi MFA/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /Buka Antrean Operasional/i })).toBeInTheDocument()
+    );
   });
 });

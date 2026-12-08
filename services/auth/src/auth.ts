@@ -1,5 +1,5 @@
 import { betterAuth } from "better-auth";
-import { createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { jwt, twoFactor } from "better-auth/plugins";
 import nodemailer from "nodemailer";
 import { Pool } from "pg";
@@ -94,21 +94,43 @@ export const auth = betterAuth({
     after: createAuthMiddleware(async (ctx) => {
       if (ctx.path === "/two-factor/verify-totp") {
         const returned = ctx.context.returned as
-          | { token?: string; user?: { id?: string } }
+          | { token?: string; user?: { id?: string }; error?: unknown }
+          | Response
+          | APIError
           | undefined;
-        if (returned?.token && returned?.user?.id) {
-          const res = await authPool.query<{ id: string; userId: string }>(
-            `SELECT id, "userId" FROM auth.session WHERE token = $1 LIMIT 1`,
-            [returned.token]
-          );
-          const sessionRow = res.rows[0];
-          if (sessionRow) {
+
+        const isErrorResponse =
+          returned instanceof APIError ||
+          (returned instanceof Response && !returned.ok) ||
+          (typeof returned === "object" && returned !== null && "error" in returned && Boolean((returned as { error?: unknown }).error));
+
+        if (!isErrorResponse) {
+          const tokenObj = returned as { token?: string; user?: { id?: string } } | undefined;
+          let sessionId: string | null = null;
+          let userId: string | null = null;
+
+          if (tokenObj?.token && tokenObj?.user?.id) {
+            const res = await authPool.query<{ id: string; userId: string }>(
+              `SELECT id, "userId" FROM auth.session WHERE token = $1 LIMIT 1`,
+              [tokenObj.token]
+            );
+            const sessionRow = res.rows[0];
+            if (sessionRow) {
+              sessionId = sessionRow.id;
+              userId = sessionRow.userId;
+            }
+          } else if (ctx.context.session?.session?.id && ctx.context.session?.user?.id) {
+            sessionId = ctx.context.session.session.id;
+            userId = ctx.context.session.user.id;
+          }
+
+          if (sessionId && userId) {
             await authPool.query(
               `INSERT INTO auth.session_mfa_assurance (session_id, user_id, verified_at, method)
                VALUES ($1, $2, NOW(), 'totp')
                ON CONFLICT (session_id)
                DO UPDATE SET verified_at = NOW(), method = 'totp'`,
-              [sessionRow.id, sessionRow.userId]
+              [sessionId, userId]
             );
           }
         }
