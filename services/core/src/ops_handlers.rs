@@ -218,6 +218,7 @@ pub struct OpsQueueQuery {
     pub category: Option<String>,
     pub status: Option<String>,
     pub limit: Option<i64>,
+    pub sort: Option<String>,
 }
 
 pub async fn ops_queue(
@@ -274,13 +275,18 @@ pub async fn ops_queue(
         )
         AND ($1::text IS NULL OR c.code = $1)
         AND ($2::text IS NULL OR i.status = $2)
-        ORDER BY i.critical_flag DESC, i.effective_priority DESC NULLS LAST, i.created_at ASC, i.id ASC
+        ORDER BY
+            CASE WHEN $4::text = 'priority' THEN i.critical_flag END DESC NULLS LAST,
+            CASE WHEN $4::text = 'priority' THEN i.effective_priority END DESC NULLS LAST,
+            i.created_at DESC,
+            i.id DESC
         LIMIT $3
         "#,
     )
     .bind(q.category.as_deref().filter(|s| !s.is_empty()))
     .bind(q.status.as_deref().filter(|s| !s.is_empty()))
     .bind(limit)
+    .bind(q.sort.as_deref().filter(|s| !s.is_empty()))
     .fetch_all(&state.pool)
     .await;
 
@@ -361,7 +367,7 @@ pub async fn ops_my_assignments(state: Inject<AppState>, headers: HeaderMap) -> 
         INNER JOIN app.incidents i ON i.id = a.incident_id
         INNER JOIN app.categories c ON c.id = i.category_id
         WHERE a.operator_id = $1
-        ORDER BY (a.released_at IS NOT NULL) ASC, a.claimed_at DESC
+        ORDER BY (a.released_at IS NOT NULL) ASC, a.claimed_at DESC, i.created_at DESC
         LIMIT 50
         "#,
     )
