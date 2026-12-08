@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
+import { ArrowLeft, Clock, Image as ImageIcon, RotateCcw } from "lucide-react";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { IncidentMap } from "../components/IncidentMap";
 import { StatusBadge } from "../components/StatusBadge";
@@ -106,35 +107,41 @@ export function IncidentDetailPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Link to="/" className="text-sm font-medium text-[var(--sk-primary)] underline">
-          ← Kembali ke Daftar Insiden
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--sk-primary)] hover:underline"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Kembali ke Daftar Insiden
         </Link>
       </div>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-4">
+      <section className="sk-card p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <span className="text-xs font-mono text-[var(--sk-ink-muted)]">{item.public_ref}</span>
+          <div className="space-y-1">
+            <span className="inline-block rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-700">
+              {item.public_ref}
+            </span>
             <h1 className="text-xl font-bold text-[var(--sk-ink)]">{item.title}</h1>
-            <p className="mt-1 text-xs text-[var(--sk-ink-muted)]">
+            <p className="text-xs text-[var(--sk-ink-muted)]">
               Kategori: {item.category} · Pembaruan terakhir: {item.last_update_at}
             </p>
           </div>
           <StatusBadge status={item.status} />
         </div>
 
-        <dl className="grid grid-cols-1 gap-3 rounded bg-[var(--sk-surface-muted)] p-4 text-sm sm:grid-cols-3">
-          <div>
+        <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
+          <div className="sk-card-muted p-3">
             <dt className="text-xs text-[var(--sk-ink-muted)]">Konfirmasi Akun Terverifikasi</dt>
-            <dd className="font-semibold">{item.community_count} akun</dd>
+            <dd className="mt-0.5 font-semibold tabular-nums">{item.community_count} akun</dd>
           </div>
-          <div>
+          <div className="sk-card-muted p-3">
             <dt className="text-xs text-[var(--sk-ink-muted)]">Dipublikasikan</dt>
-            <dd className="font-semibold">{item.published_at ?? "—"}</dd>
+            <dd className="mt-0.5 font-semibold tabular-nums">{item.published_at ?? "—"}</dd>
           </div>
-          <div>
+          <div className="sk-card-muted p-3">
             <dt className="text-xs text-[var(--sk-ink-muted)]">Koordinat Publik Aman</dt>
-            <dd className="font-mono text-xs">
+            <dd className="mt-0.5 font-mono text-xs tabular-nums">
               {item.location.lat.toFixed(5)}, {item.location.lng.toFixed(5)}
             </dd>
           </div>
@@ -156,8 +163,11 @@ export function IncidentDetailPage() {
         />
       </section>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
-        <h2 className="text-base font-semibold">Linimasa Penanganan Publik</h2>
+      <section className="sk-card p-6 space-y-3">
+        <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+          <Clock className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
+          Linimasa Penanganan Publik
+        </h2>
         {item.timeline.length === 0 ? (
           <p className="text-sm text-[var(--sk-ink-muted)]">
             Belum ada pembaruan publik yang dipublikasikan untuk insiden ini.
@@ -167,11 +177,11 @@ export function IncidentDetailPage() {
             {item.timeline.map((ev, idx) => (
               <li
                 key={`${ev.published_at}-${idx}`}
-                className="rounded border border-[var(--sk-border)] p-3 text-sm"
+                className="rounded-md border border-[var(--sk-border)] bg-slate-50/70 p-3 text-sm"
               >
                 <div className="flex items-center justify-between gap-2">
                   <StatusBadge status={ev.status} />
-                  <span className="text-xs text-[var(--sk-ink-muted)]">{ev.published_at}</span>
+                  <span className="font-mono text-xs text-[var(--sk-ink-muted)]">{ev.published_at}</span>
                 </div>
                 <p className="mt-2 text-[var(--sk-ink)]">{ev.summary}</p>
               </li>
@@ -180,8 +190,11 @@ export function IncidentDetailPage() {
         )}
       </section>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
-        <h2 className="text-base font-semibold">Dokumentasi Foto yang Disetujui Publik</h2>
+      <section className="sk-card p-6 space-y-3">
+        <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+          <ImageIcon className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
+          Dokumentasi Foto yang Disetujui Publik
+        </h2>
         {item.media.length === 0 ? (
           <p className="text-sm text-[var(--sk-ink-muted)]">
             Belum ada dokumentasi foto yang disetujui untuk ditampilkan ke publik.
@@ -205,8 +218,11 @@ export function IncidentDetailPage() {
       </section>
 
       {item.status === "resolved" && (
-        <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
-          <h2 className="text-base font-semibold">Ajukan Peninjauan Ulang (Reopen)</h2>
+        <section className="sk-card p-6 space-y-3">
+          <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+            <RotateCcw className="h-4 w-4 text-[var(--sk-chart-amber)]" aria-hidden="true" />
+            Ajukan Peninjauan Ulang (Reopen)
+          </h2>
           <p className="text-xs text-[var(--sk-ink-muted)]">
             Jika masalah kembali muncul setelah dinyatakan Selesai, warga terverifikasi dapat
             mengajukan peninjauan ulang dengan foto terbaru. Pengajuan reopen tidak mengubah status

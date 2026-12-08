@@ -316,4 +316,126 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
     expect(boxToggle).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByLabelText(/Overlay kotak deteksi AI/i)).not.toBeInTheDocument();
   });
+
+  it("splits AppShell navigation strictly by authorization role (guest, citizen, operator, observer)", async () => {
+    // 1. Guest (401 on /me/context)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("Unauthorized", { status: 401 }))
+    );
+    const view = renderWithQuery(
+      <AppShell>
+        <div>Isi Guest</div>
+      </AppShell>
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Daftar Warga" })).toBeInTheDocument()
+    );
+    expect(screen.getByRole("link", { name: "Masuk" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Antrean Operasional" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Dashboard Analitik" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Laporan Saya" })).not.toBeInTheDocument();
+
+    // 2. Citizen
+    view.unmount();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/v1/me/context")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subject: "cit-nav",
+                role: "citizen",
+                email_verified: true,
+                mfa_verified_in_session: false,
+              },
+              meta: { request_id: "nav-cit" },
+            })
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+    const citView = renderWithQuery(
+      <AppShell>
+        <div>Isi Citizen</div>
+      </AppShell>
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Laporan Saya" })).toBeInTheDocument()
+    );
+    expect(screen.getByRole("link", { name: "Notifikasi" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Keluar" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Antrean Operasional" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Analitik" })).not.toBeInTheDocument();
+
+    // 3. Operator
+    citView.unmount();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/v1/me/context")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subject: "op-nav",
+                role: "operator",
+                email_verified: true,
+                mfa_verified_in_session: true,
+              },
+              meta: { request_id: "nav-op" },
+            })
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+    const opView = renderWithQuery(
+      <AppShell>
+        <div>Isi Operator</div>
+      </AppShell>
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Antrean Operasional" })).toBeInTheDocument()
+    );
+    expect(screen.getByRole("link", { name: "Analitik" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Status Akses" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Portal Publik" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Lapor Masalah" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Notifikasi" })).not.toBeInTheDocument();
+
+    // 4. Observer
+    opView.unmount();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes("/api/v1/me/context")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subject: "obs-nav",
+                role: "observer",
+                email_verified: true,
+                mfa_verified_in_session: true,
+              },
+              meta: { request_id: "nav-obs" },
+            })
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+    renderWithQuery(
+      <AppShell>
+        <div>Isi Observer</div>
+      </AppShell>
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Dashboard Analitik" })).toBeInTheDocument()
+    );
+    expect(screen.getByRole("link", { name: "Antrean (Baca-Saja)" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Status Akses" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Lapor Masalah" })).not.toBeInTheDocument();
+  });
 });

@@ -1,7 +1,15 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ArrowRight, CheckSquare, ClipboardCheck, Inbox, ShieldAlert } from "lucide-react";
-import { useState } from "react";
+import {
+  ArrowRight,
+  CheckSquare,
+  ClipboardCheck,
+  Filter,
+  Inbox,
+  Search,
+  ShieldAlert,
+} from "lucide-react";
+import { useMemo, useState } from "react";
 import { StatusBadge } from "../components/StatusBadge";
 import {
   claimIncident,
@@ -14,6 +22,11 @@ export function OpsQueuePage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [tab, setTab] = useState<"queue" | "mine">("queue");
+  const [searchTerm, setSearchTerm] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("");
+  const [sortBy, setSortBy] = useState<"default" | "newest">("default");
+  const [showAllQueue, setShowAllQueue] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
 
@@ -41,6 +54,28 @@ export function OpsQueuePage() {
     queryFn: getMyAssignments,
     enabled: staffAllowed && isOperator,
   });
+
+  const queueItems = queueQuery.data ?? [];
+  const activeMine = (myAssignmentsQuery.data ?? []).filter((m) => !m.released_at);
+
+  const filteredQueue = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const list = queueItems.filter((it) => {
+      if (categoryFilter && it.category !== categoryFilter) return false;
+      if (statusFilter && it.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${it.public_ref} ${it.public_title ?? ""} ${it.category_label}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    if (sortBy === "newest") {
+      return [...list].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    }
+    return list;
+  }, [queueItems, searchTerm, categoryFilter, statusFilter, sortBy]);
+
+  const visibleQueue = showAllQueue ? filteredQueue : filteredQueue.slice(0, 12);
 
   async function handleClaim(incidentId: string, revision: number) {
     setClaimError(null);
@@ -108,9 +143,6 @@ export function OpsQueuePage() {
     );
   }
 
-  const queueItems = queueQuery.data ?? [];
-  const activeMine = (myAssignmentsQuery.data ?? []).filter((m) => !m.released_at);
-
   return (
     <div className="space-y-6">
       <section className="sk-card p-6 space-y-4">
@@ -160,80 +192,160 @@ export function OpsQueuePage() {
       )}
 
       {tab === "queue" && (
-        <section className="space-y-3">
-          {queueItems.length === 0 ? (
+        <section className="space-y-4">
+          {queueItems.length > 0 && (
+            <div className="sk-card grid grid-cols-1 gap-3 bg-slate-50/70 p-4 sm:grid-cols-4">
+              <label className="text-xs font-semibold text-[var(--sk-ink)]">
+                <span className="inline-flex items-center gap-1">
+                  <Search className="h-3 w-3 text-[var(--sk-ink-muted)]" aria-hidden="true" />
+                  Cari Ref / Judul
+                </span>
+                <input
+                  type="search"
+                  placeholder="Mis. SK-5BB0702A"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="sk-input mt-1 min-h-[38px] bg-white text-sm"
+                />
+              </label>
+
+              <label className="text-xs font-semibold text-[var(--sk-ink)]">
+                <span className="inline-flex items-center gap-1">
+                  <Filter className="h-3 w-3 text-[var(--sk-ink-muted)]" aria-hidden="true" />
+                  Kategori
+                </span>
+                <select
+                  value={categoryFilter}
+                  onChange={(e) => setCategoryFilter(e.target.value)}
+                  className="sk-input mt-1 min-h-[38px] bg-white text-sm"
+                >
+                  <option value="">Semua Kategori</option>
+                  <option value="road_damage">Jalan Rusak</option>
+                  <option value="waste">Tumpukan Sampah</option>
+                  <option value="drainage">Drainase Tersumbat</option>
+                </select>
+              </label>
+
+              <label className="text-xs font-semibold text-[var(--sk-ink)]">
+                Status
+                <select
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="sk-input mt-1 min-h-[38px] bg-white text-sm"
+                >
+                  <option value="">Semua Status</option>
+                  <option value="submitted">Diterima (Submitted)</option>
+                  <option value="under_review">Ditinjau</option>
+                  <option value="verified">Terverifikasi</option>
+                  <option value="in_progress">Ditangani</option>
+                </select>
+              </label>
+
+              <label className="text-xs font-semibold text-[var(--sk-ink)]">
+                Urutan Tampilan
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as "default" | "newest")}
+                  className="sk-input mt-1 min-h-[38px] bg-white text-sm"
+                >
+                  <option value="default">Prioritas Antrean</option>
+                  <option value="newest">Terbaru Masuk</option>
+                </select>
+              </label>
+            </div>
+          )}
+
+          {visibleQueue.length === 0 ? (
             <div className="sk-card p-8 text-center text-sm text-[var(--sk-ink-muted)]">
-              Tidak ada insiden menunggu di antrean saat ini.
+              {queueItems.length === 0
+                ? "Tidak ada insiden menunggu di antrean saat ini."
+                : "Tidak ada insiden yang cocok dengan filter pencarian."}
             </div>
           ) : (
-            <ul className="space-y-3" aria-label="Daftar antrean insiden">
-              {queueItems.map((it) => (
-                <li
-                  key={it.id}
-                  className="sk-card p-4 transition-colors hover:border-slate-300"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--sk-ink-muted)]">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-medium text-slate-800">
-                          {it.public_ref}
-                        </span>
-                        <span className="font-medium text-slate-700">· {it.category_label}</span>
-                        <span>· Siklus #{it.cycle}</span>
-                        <span>· Rev {it.revision}</span>
-                        {it.critical_flag && (
-                          <span className="rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-900">
-                            Kritis
+            <>
+              <ul className="space-y-3" aria-label="Daftar antrean insiden">
+                {visibleQueue.map((it) => (
+                  <li
+                    key={it.id}
+                    className="sk-card p-4 transition-colors hover:border-slate-300"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--sk-ink-muted)]">
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-medium text-slate-800">
+                            {it.public_ref}
                           </span>
-                        )}
-                        {it.pending_reopen_count > 0 && (
-                          <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-950">
-                            Reopen Menunggu ({it.pending_reopen_count})
+                          <span className="font-medium text-slate-700">· {it.category_label}</span>
+                          <span>· Siklus #{it.cycle}</span>
+                          <span>· Rev {it.revision}</span>
+                          {it.critical_flag && (
+                            <span className="rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-900">
+                              Kritis
+                            </span>
+                          )}
+                          {it.pending_reopen_count > 0 && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-950">
+                              Reopen Menunggu ({it.pending_reopen_count})
+                            </span>
+                          )}
+                        </div>
+                        <h2 className="text-base font-semibold text-[var(--sk-ink)]">
+                          {it.public_title ?? `${it.category_label} (menunggu verifikasi)`}
+                        </h2>
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--sk-ink-muted)]">
+                          <span className="tabular-nums">
+                            {it.report_count} laporan ({it.distinct_accepted_citizens ?? 0} akun disetujui)
                           </span>
-                        )}
+                          <span className="tabular-nums">· Usia {it.elapsed_open_days ?? 0} hari</span>
+                          <span className="font-semibold text-[var(--sk-ink)] tabular-nums">
+                            ·{" "}
+                            {it.unknown_score || it.effective_priority === null
+                              ? "Skor belum tersedia (tinjau manual)"
+                              : `Prioritas: ${it.effective_priority.toFixed(1)}`}
+                          </span>
+                        </div>
                       </div>
-                      <h2 className="text-base font-semibold text-[var(--sk-ink)]">
-                        {it.public_title ?? `${it.category_label} (menunggu verifikasi)`}
-                      </h2>
-                      <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--sk-ink-muted)]">
-                        <span className="tabular-nums">
-                          {it.report_count} laporan ({it.distinct_accepted_citizens ?? 0} akun disetujui)
-                        </span>
-                        <span className="tabular-nums">· Usia {it.elapsed_open_days ?? 0} hari</span>
-                        <span className="font-semibold text-[var(--sk-ink)] tabular-nums">
-                          ·{" "}
-                          {it.unknown_score || it.effective_priority === null
-                            ? "Skor belum tersedia (tinjau manual)"
-                            : `Prioritas: ${it.effective_priority.toFixed(1)}`}
-                        </span>
-                      </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge status={it.status} />
-                      <Link
-                        to="/ops/insiden/$incidentId"
-                        params={{ incidentId: it.id }}
-                        className="sk-btn-secondary min-h-[38px] text-xs"
-                      >
-                        Buka Detail
-                      </Link>
-                      {isOperator && it.status !== "rejected" && (
-                        <button
-                          type="button"
-                          disabled={claimingId === it.id}
-                          onClick={() => handleClaim(it.id, it.revision)}
-                          className="sk-btn-primary min-h-[38px] text-xs"
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge status={it.status} />
+                        <Link
+                          to="/ops/insiden/$incidentId"
+                          params={{ incidentId: it.id }}
+                          className="sk-btn-secondary min-h-[38px] text-xs"
                         >
-                          {claimingId === it.id ? "Mengambil…" : "Ambil Tugas"}
-                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                      )}
+                          Buka Detail
+                        </Link>
+                        {isOperator && it.status !== "rejected" && (
+                          <button
+                            type="button"
+                            disabled={claimingId === it.id}
+                            onClick={() => handleClaim(it.id, it.revision)}
+                            className="sk-btn-primary min-h-[38px] text-xs"
+                          >
+                            {claimingId === it.id ? "Mengambil…" : "Ambil Tugas"}
+                            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
+                  </li>
+                ))}
+              </ul>
+
+              {filteredQueue.length > 12 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllQueue((v) => !v)}
+                    className="sk-btn-secondary min-h-[38px] text-xs"
+                  >
+                    {showAllQueue
+                      ? "Ringkas ke 12 Antrean Pertama"
+                      : `Tampilkan Semua Antrean (${filteredQueue.length})`}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </section>
       )}

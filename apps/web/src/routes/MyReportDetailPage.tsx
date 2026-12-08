@@ -1,50 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { Link } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
+import { ArrowLeft, Clock, FileText, Image as ImageIcon } from "lucide-react";
+import { AuthenticatedMediaImage } from "../components/AuthenticatedMediaImage";
 import { StatusBadge } from "../components/StatusBadge";
-import {
-  ApiRequestError,
-  fetchAuthorizedMediaObjectUrl,
-  getMyReportDetail,
-} from "../lib/api";
-
-function AuthorizedPhoto({ mediaId, alt }: { mediaId: string; alt: string }) {
-  const [src, setSrc] = useState<string | null>(null);
-  const [err, setErr] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    let createdUrl: string | null = null;
-    fetchAuthorizedMediaObjectUrl(mediaId)
-      .then((url) => {
-        createdUrl = url;
-        if (active) setSrc(url);
-      })
-      .catch(() => {
-        if (active) setErr(true);
-      });
-    return () => {
-      active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
-    };
-  }, [mediaId]);
-
-  if (err) {
-    return (
-      <div className="flex h-48 items-center justify-center bg-[var(--sk-surface-muted)] text-xs text-[var(--sk-ink-muted)]">
-        Foto tidak tersedia
-      </div>
-    );
-  }
-  if (!src) {
-    return (
-      <div className="flex h-48 items-center justify-center bg-[var(--sk-surface-muted)] text-xs text-[var(--sk-ink-muted)]">
-        Memuat foto privat…
-      </div>
-    );
-  }
-  return <img src={src} alt={alt} className="h-48 w-full object-cover" />;
-}
+import { ApiRequestError, getMyReportDetail } from "../lib/api";
 
 export function MyReportDetailPage() {
   const { reportId } = useParams({ strict: false }) as { reportId: string };
@@ -58,7 +18,7 @@ export function MyReportDetailPage() {
 
   if (detailQuery.isLoading) {
     return (
-      <div className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 text-sm">
+      <div className="sk-card p-6 text-sm text-[var(--sk-ink-muted)]">
         Memuat detail laporan Anda…
       </div>
     );
@@ -70,7 +30,7 @@ export function MyReportDetailPage() {
         ? "Laporan tidak ditemukan atau bukan milik akun Anda."
         : "Gagal memuat detail laporan.";
     return (
-      <div className="space-y-4 rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
+      <div className="sk-card space-y-4 p-6">
         <p role="alert" className="text-sm text-red-900">
           {msg}
         </p>
@@ -86,42 +46,48 @@ export function MyReportDetailPage() {
 
   return (
     <div className="space-y-6">
-      <Link to="/laporan-saya" className="text-sm font-medium text-[var(--sk-primary)] underline">
-        ← Kembali ke Riwayat Laporan Saya
+      <Link
+        to="/laporan-saya"
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-[var(--sk-primary)] hover:underline"
+      >
+        <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+        Kembali ke Riwayat Laporan Saya
       </Link>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-4">
+      <section className="sk-card p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <span className="text-xs font-mono text-[var(--sk-ink-muted)]">
+          <div className="space-y-1">
+            <span className="inline-block rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-700">
               {rpt.reference} · Insiden {rpt.incident.public_ref}
             </span>
-            <h1 className="text-xl font-bold">{rpt.incident.title ?? rpt.category_label}</h1>
+            <h1 className="text-xl font-bold text-[var(--sk-ink)]">
+              {rpt.incident.title ?? rpt.category_label}
+            </h1>
           </div>
           <StatusBadge status={rpt.incident.status} />
         </div>
 
-        <dl className="grid grid-cols-1 gap-3 rounded bg-[var(--sk-surface-muted)] p-4 text-sm sm:grid-cols-3">
-          <div>
+        <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="sk-card-muted p-3">
             <dt className="text-xs text-[var(--sk-ink-muted)]">Status Review Laporan</dt>
-            <dd className="font-semibold">{rpt.review_state}</dd>
+            <dd className="mt-0.5 text-sm font-semibold">{rpt.review_state}</dd>
           </div>
-          <div>
+          <div className="sk-card-muted p-3">
             <dt className="text-xs text-[var(--sk-ink-muted)]">Visibilitas Insiden</dt>
-            <dd className="font-semibold">{rpt.incident.visibility}</dd>
+            <dd className="mt-0.5 text-sm font-semibold">{rpt.incident.visibility}</dd>
           </div>
-          <div>
+          <div className="sk-card-muted p-3">
             <dt className="text-xs text-[var(--sk-ink-muted)]">Koordinat Kiriman</dt>
-            <dd className="font-mono text-xs">
+            <dd className="mt-0.5 font-mono text-xs">
               {rpt.location.lat.toFixed(5)}, {rpt.location.lng.toFixed(5)} ({rpt.location.source})
             </dd>
           </div>
         </dl>
 
-        {rpt.description && <p className="text-sm">{rpt.description}</p>}
+        {rpt.description && <p className="text-sm text-[var(--sk-ink)]">{rpt.description}</p>}
 
         {rpt.review_reason && (
-          <div className="rounded border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+          <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
             <strong>Catatan Review:</strong> {rpt.review_reason}
           </div>
         )}
@@ -139,38 +105,49 @@ export function MyReportDetailPage() {
         )}
       </section>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
-        <h2 className="text-base font-semibold">Foto Bukti yang Anda Kirim</h2>
+      <section className="sk-card p-6 space-y-3">
+        <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+          <ImageIcon className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
+          Foto Bukti yang Anda Kirim
+        </h2>
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {rpt.media.map((m) => (
-            <figure key={m.id} className="overflow-hidden rounded border border-[var(--sk-border)]">
-              <AuthorizedPhoto mediaId={m.id} alt={`Foto laporan ${rpt.reference}`} />
-              <figcaption className="bg-[var(--sk-surface-muted)] px-3 py-1.5 text-xs text-[var(--sk-ink-muted)]">
-                {m.width}×{m.height} px · Moderasi: {m.moderation_state}
+            <figure key={m.id} className="overflow-hidden rounded-lg border border-[var(--sk-border)] bg-white">
+              <AuthenticatedMediaImage
+                mediaId={m.id}
+                alt={`Foto laporan ${rpt.reference}`}
+                className="h-48 w-full object-cover"
+              />
+              <figcaption className="bg-[var(--sk-surface-muted)] px-3 py-2 text-xs text-[var(--sk-ink-muted)]">
+                {m.width}×{m.height} px · Moderasi: <strong>{m.moderation_state}</strong>
               </figcaption>
             </figure>
           ))}
         </div>
       </section>
 
-      <section className="rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
-        <h2 className="text-base font-semibold">Linimasa Publik Insiden Terkait</h2>
+      <section className="sk-card p-6 space-y-3">
+        <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+          <Clock className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
+          Linimasa Publik Insiden Terkait
+        </h2>
         {rpt.public_timeline.length === 0 ? (
-          <p className="text-sm text-[var(--sk-ink-muted)]">
+          <p className="inline-flex items-center gap-1.5 text-sm text-[var(--sk-ink-muted)]">
+            <FileText className="h-4 w-4" aria-hidden="true" />
             Belum ada pembaruan publik yang diterbitkan.
           </p>
         ) : (
-          <ol className="space-y-2">
-            {rpt.public_timeline.map((t, idx) => (
+          <ol className="space-y-3">
+            {rpt.public_timeline.map((ev, idx) => (
               <li
-                key={`${t.published_at}-${idx}`}
-                className="rounded border border-[var(--sk-border)] p-3 text-sm"
+                key={`${ev.published_at}-${idx}`}
+                className="rounded-md border border-[var(--sk-border)] bg-slate-50/70 p-3 text-sm"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <StatusBadge status={t.status} />
-                  <span className="text-xs text-[var(--sk-ink-muted)]">{t.published_at}</span>
+                  <StatusBadge status={ev.status} />
+                  <span className="font-mono text-xs text-[var(--sk-ink-muted)]">{ev.published_at}</span>
                 </div>
-                <p className="mt-1">{t.summary}</p>
+                <p className="mt-2 text-[var(--sk-ink)]">{ev.summary}</p>
               </li>
             ))}
           </ol>

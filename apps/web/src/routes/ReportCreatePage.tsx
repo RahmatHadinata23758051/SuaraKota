@@ -272,7 +272,7 @@ export function ReportCreatePage() {
   const candidates = nearbyQuery.data ?? [];
 
   return (
-    <form onSubmit={handleSubmit} className="mx-auto max-w-3xl space-y-6">
+    <form onSubmit={handleSubmit} className="w-full space-y-6">
       <div className="sk-card p-6 space-y-1">
         <h1 className="text-xl font-bold text-[var(--sk-ink)]">Buat Laporan Masalah Kota</h1>
         <p className="text-sm text-[var(--sk-ink-muted)]">
@@ -281,7 +281,8 @@ export function ReportCreatePage() {
         </p>
       </div>
 
-      <section className="sk-card p-6 space-y-4">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section className="sk-card p-6 space-y-4 lg:col-span-7">
         <h2 className="text-base font-semibold">1. Kategori & Lokasi Kejadian</h2>
 
         <div>
@@ -364,6 +365,7 @@ export function ReportCreatePage() {
         </div>
       </section>
 
+      <div className="space-y-6 lg:col-span-5">
       <section className="sk-card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -511,6 +513,8 @@ export function ReportCreatePage() {
           />
         </div>
       </section>
+      </div>
+      </div>
 
       {submitError && (
         <div role="alert" className="rounded border border-red-300 bg-red-50 p-4 text-sm text-red-900">

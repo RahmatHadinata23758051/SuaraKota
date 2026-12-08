@@ -1,11 +1,18 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn, ShieldCheck } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
+import { getActorContext } from "../lib/api";
 import { signInEmail, verifyTotpCode } from "../lib/auth";
 
 export function LoginPage() {
   const queryClient = useQueryClient();
+  const actorQuery = useQuery({
+    queryKey: ["me-context"],
+    queryFn: getActorContext,
+    retry: false,
+  });
+  const activeRole = actorQuery.data?.role;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
@@ -76,21 +83,53 @@ export function LoginPage() {
             {successMsg}
           </p>
           <div className="flex flex-wrap gap-2 text-xs font-semibold">
-            <Link to="/lapor" className="underline">
-              Lapor Masalah
-            </Link>
-            <span>·</span>
-            <Link to="/ops" className="underline">
-              Antrean Operasional
-            </Link>
-            <span>·</span>
-            <Link to="/analitik" className="underline">
-              Analitik Observer
-            </Link>
-            <span>·</span>
-            <Link to="/internal" className="underline">
-              Cek status akses
-            </Link>
+            {activeRole === "operator" ? (
+              <>
+                <Link to="/ops" className="underline">
+                  Antrean Operasional
+                </Link>
+                <span>·</span>
+                <Link to="/analitik" className="underline">
+                  Analitik
+                </Link>
+                <span>·</span>
+                <Link to="/internal" className="underline">
+                  Status Akses
+                </Link>
+              </>
+            ) : activeRole === "observer" ? (
+              <>
+                <Link to="/analitik" className="underline">
+                  Dashboard Analitik
+                </Link>
+                <span>·</span>
+                <Link to="/ops" className="underline">
+                  Antrean (Baca-Saja)
+                </Link>
+                <span>·</span>
+                <Link to="/internal" className="underline">
+                  Status Akses
+                </Link>
+              </>
+            ) : activeRole === "citizen" ? (
+              <>
+                <Link to="/lapor" className="underline">
+                  Lapor Masalah
+                </Link>
+                <span>·</span>
+                <Link to="/laporan-saya" className="underline">
+                  Laporan Saya
+                </Link>
+                <span>·</span>
+                <Link to="/notifikasi" className="underline">
+                  Notifikasi
+                </Link>
+              </>
+            ) : (
+              <Link to="/" className="underline">
+                Ke Beranda
+              </Link>
+            )}
           </div>
         </div>
       )}
