@@ -84,12 +84,15 @@ jobs:
       - name: Sync Python environment
         working-directory: services/ai
         run: uv sync --frozen
-      - name: Generate deterministic test fixture
+      - name: Generate deterministic test fixtures
         working-directory: services/ai
-        run: uv run python fixtures/generate_fixture.py
+        run: |
+          uv run python fixtures/generate_fixture.py
+          uv run python fixtures/generate_road_seg_fixture.py
+          uv run python fixtures/generate_waste_seg_fixture.py
       - name: Run pytest
         working-directory: services/ai
-        run: uv run pytest -v
+        run: uv run pytest -v tests/ ../../ml/road_damage/tests/ ../../ml/waste/tests/
 
   fresh-install-migrations:
     name: Fresh Install Migrations (PostGIS)
