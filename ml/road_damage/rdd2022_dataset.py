@@ -334,16 +334,17 @@ def _resolve_annotation_for_image(img_path: Path) -> tuple[Path | None, str]:
     parts = list(img_path.parts)
     for idx in range(len(parts) - 1, -1, -1):
         if parts[idx].lower() in ("images", "image", "jpegimages", "img"):
-            for lbl_seg in ("labels", "label"):
+            for lbl_seg in ("labels", "Labels", "label", "Label"):
                 lbl_parts = parts[:idx] + [lbl_seg] + parts[idx + 1 :]
                 cand = Path(*lbl_parts).with_suffix(".txt")
                 if cand.is_file():
                     return cand, "yolo_txt"
             break
 
-    sibling_labels = parent.parent / "labels" / f"{stem}.txt"
-    if sibling_labels.is_file():
-        return sibling_labels, "yolo_txt"
+    for lbl_dir_name in ("labels", "Labels"):
+        sibling_labels = parent.parent / lbl_dir_name / f"{stem}.txt"
+        if sibling_labels.is_file():
+            return sibling_labels, "yolo_txt"
 
     same_dir_txt = img_path.with_suffix(".txt")
     if same_dir_txt.is_file():
@@ -433,12 +434,25 @@ def discover_rdd2022_samples(
             class_counts[RDD2022_CLASSES[cid]] += 1
 
     if not labeled:
+        total_label_files_in_dir = sum(
+            1
+            for p in data_dir.rglob("*")
+            if p.is_file() and p.suffix.lower() in {".txt", ".xml"}
+        )
+        sample_subdirs = sorted(
+            {
+                "/".join(p.relative_to(data_dir).parts[:2])
+                for p in data_dir.rglob("*")
+                if p.is_dir() and len(p.relative_to(data_dir).parts) <= 2
+            }
+        )[:8]
         raise RuntimeError(
             "No labeled RDD2022 images found under "
             f"{data_dir}. Diagnostics: total_images_seen={total_images_seen}, "
+            f"total_label_files_in_dir={total_label_files_in_dir}, "
             f"skipped_by_country={skipped_by_country}, skipped_unlabeled={skipped_unlabeled}, "
             f"requested_countries={countries}, detected_countries_all={dict(detected_countries_all)}, "
-            f"sample_paths={sample_paths}"
+            f"sample_subdirs={sample_subdirs}, sample_paths={sample_paths}"
         )
 
     # Deterministic 80/10/10 split stratified cleanly via stable hash when explicit val+test are absent
