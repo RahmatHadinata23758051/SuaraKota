@@ -64,6 +64,7 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
 
     const skipLink = screen.getByRole("link", { name: /Langsung ke konten utama/i });
     expect(skipLink).toHaveAttribute("href", "#main-content");
+    expect(screen.getByRole("complementary", { name: /Sidebar navigasi/i })).toBeInTheDocument();
     const main = screen.getByRole("main");
     expect(main).toHaveAttribute("id", "main-content");
     expect(screen.getByText(/Konten Portal Warga/i)).toBeInTheDocument();
