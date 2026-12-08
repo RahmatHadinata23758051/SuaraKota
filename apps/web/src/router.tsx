@@ -5,6 +5,9 @@ import { IncidentDetailPage } from "./routes/IncidentDetailPage";
 import { LoginPage } from "./routes/LoginPage";
 import { MyReportDetailPage } from "./routes/MyReportDetailPage";
 import { MyReportsPage } from "./routes/MyReportsPage";
+import { NotificationsPage } from "./routes/NotificationsPage";
+import { ObserverAnalyticsPage } from "./routes/ObserverAnalyticsPage";
+import { ObserverIncidentDetailPage } from "./routes/ObserverIncidentDetailPage";
 import { OpsIncidentPage } from "./routes/OpsIncidentPage";
 import { OpsQueuePage } from "./routes/OpsQueuePage";
 import { RegisterPage } from "./routes/RegisterPage";
@@ -79,17 +82,38 @@ const opsIncidentRoute = createRoute({
   component: OpsIncidentPage,
 });
 
+const notificationsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/notifikasi",
+  component: NotificationsPage,
+});
+
+const observerAnalyticsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/analitik",
+  component: ObserverAnalyticsPage,
+});
+
+const observerIncidentDetailRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/analitik/insiden/$incidentId",
+  component: ObserverIncidentDetailPage,
+});
+
 const routeTree = rootRoute.addChildren([
   indexRoute,
   incidentDetailRoute,
   reportCreateRoute,
   myReportsRoute,
   myReportDetailRoute,
+  notificationsRoute,
   loginRoute,
   registerRoute,
   internalRoute,
   opsQueueRoute,
   opsIncidentRoute,
+  observerAnalyticsRoute,
+  observerIncidentDetailRoute,
 ]);
 
 export const router = createRouter({ routeTree });

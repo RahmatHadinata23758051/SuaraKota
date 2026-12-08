@@ -1,6 +1,13 @@
 import { getAccessToken, refreshAccessToken } from "./auth";
 import type {
   ActorContext,
+  AnalyticsCategoryItem,
+  AnalyticsFilterParams,
+  AnalyticsGeospatial,
+  AnalyticsIncidentDetail,
+  AnalyticsOperatorsResponse,
+  AnalyticsOverview,
+  AnalyticsTimeseries,
   ApiCollection,
   ApiErrorEnvelope,
   ApiSuccess,
@@ -10,6 +17,7 @@ import type {
   CreateReportPayload,
   CreateReportResponse,
   NearbyCandidate,
+  NotificationCollection,
   OpsAssignmentSummary,
   OpsIncidentDetail,
   OpsQueueItem,
@@ -405,4 +413,123 @@ export async function decideReopenRequest(
     "POST",
     payload
   );
+}
+
+export async function getMyNotifications(params?: {
+  limit?: number;
+  cursor?: string;
+  unread_only?: boolean;
+}): Promise<NotificationCollection> {
+  const token = await requireBearerToken();
+  const search = new URLSearchParams();
+  if (params?.limit) search.set("limit", String(params.limit));
+  if (params?.cursor) search.set("cursor", params.cursor);
+  if (params?.unread_only) search.set("unread_only", "true");
+  const qs = search.toString();
+  return fetchJson<NotificationCollection>(
+    qs ? `/api/v1/me/notifications?${qs}` : "/api/v1/me/notifications",
+    {
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    }
+  );
+}
+
+export async function markNotificationRead(
+  notificationId: string
+): Promise<{ id: string; read_at: string }> {
+  return authJson<{ id: string; read_at: string }>(
+    `/api/v1/me/notifications/${encodeURIComponent(notificationId)}/read`,
+    "POST"
+  );
+}
+
+function buildAnalyticsQuery(params?: AnalyticsFilterParams): string {
+  const search = new URLSearchParams();
+  if (params?.from) search.set("from", params.from);
+  if (params?.to) search.set("to", params.to);
+  if (params?.category) search.set("category", params.category);
+  if (params?.status) search.set("status", params.status);
+  if (params?.bbox) search.set("bbox", params.bbox);
+  const qs = search.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export async function getAnalyticsOverview(
+  params?: AnalyticsFilterParams
+): Promise<AnalyticsOverview> {
+  return authJson<AnalyticsOverview>(
+    `/api/v1/analytics/overview${buildAnalyticsQuery(params)}`,
+    "GET"
+  );
+}
+
+export async function getAnalyticsTimeseries(
+  params?: AnalyticsFilterParams
+): Promise<AnalyticsTimeseries> {
+  return authJson<AnalyticsTimeseries>(
+    `/api/v1/analytics/timeseries${buildAnalyticsQuery(params)}`,
+    "GET"
+  );
+}
+
+export async function getAnalyticsCategories(
+  params?: AnalyticsFilterParams
+): Promise<AnalyticsCategoryItem[]> {
+  return authJson<AnalyticsCategoryItem[]>(
+    `/api/v1/analytics/categories${buildAnalyticsQuery(params)}`,
+    "GET"
+  );
+}
+
+export async function getAnalyticsGeospatial(
+  params?: AnalyticsFilterParams
+): Promise<AnalyticsGeospatial> {
+  return authJson<AnalyticsGeospatial>(
+    `/api/v1/analytics/geospatial${buildAnalyticsQuery(params)}`,
+    "GET"
+  );
+}
+
+export async function getAnalyticsOperators(
+  params?: AnalyticsFilterParams
+): Promise<AnalyticsOperatorsResponse> {
+  return authJson<AnalyticsOperatorsResponse>(
+    `/api/v1/analytics/operators${buildAnalyticsQuery(params)}`,
+    "GET"
+  );
+}
+
+export async function getAnalyticsIncidentDetail(
+  incidentId: string
+): Promise<AnalyticsIncidentDetail> {
+  return authJson<AnalyticsIncidentDetail>(
+    `/api/v1/analytics/incidents/${encodeURIComponent(incidentId)}`,
+    "GET"
+  );
+}
+
+export async function downloadAnalyticsCsvExport(params?: AnalyticsFilterParams): Promise<Blob> {
+  const token = await requireBearerToken();
+  const res = await fetch(`/api/v1/analytics/export${buildAnalyticsQuery(params)}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (!res.ok) {
+    const raw = await res.text();
+    try {
+      const err = JSON.parse(raw) as ApiErrorEnvelope;
+      throw new ApiRequestError(
+        res.status,
+        err.error?.code ?? "HTTP_ERROR",
+        err.error?.message ?? `Ekspor CSV gagal (${res.status})`
+      );
+    } catch (inner) {
+      if (inner instanceof ApiRequestError) throw inner;
+      throw new ApiRequestError(res.status, "HTTP_ERROR", raw || `Ekspor CSV gagal (${res.status})`);
+    }
+  }
+  return res.blob();
 }

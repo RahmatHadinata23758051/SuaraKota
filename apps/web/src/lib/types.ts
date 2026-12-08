@@ -365,3 +365,198 @@ export interface OpsIncidentDetail {
     occurred_at: string;
   }>;
 }
+
+export interface CitizenNotification {
+  id: string;
+  incident_id: string | null;
+  public_ref: string | null;
+  kind: string;
+  title: string;
+  message: string;
+  safe_payload: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface NotificationCollection {
+  data: CitizenNotification[];
+  meta: {
+    request_id: string;
+    next_cursor: string | null;
+    unread_count: number;
+  };
+}
+
+export interface AnalyticsFilterParams {
+  from?: string;
+  to?: string;
+  category?: string;
+  status?: string;
+  bbox?: string;
+}
+
+export interface AnalyticsOverview {
+  cohort: {
+    from_utc: string;
+    to_utc: string;
+    from_label: string;
+    to_label: string;
+    timezone: string;
+    category: string | null;
+    status: string | null;
+    bbox: number[] | null;
+  };
+  incidents_created: number;
+  reports_received: {
+    total: number;
+    pending: number;
+    accepted: number;
+    rejected: number;
+  };
+  open_backlog: {
+    total: number;
+    unassigned: number;
+    by_status: Record<string, number>;
+  };
+  resolution: {
+    resolved_count: number;
+    denominator: number;
+    resolution_rate: number | null;
+    cutoff_utc: string;
+  };
+  time_to_verify: {
+    sample_size: number;
+    coverage_total: number;
+    median_hours: number | null;
+    p90_hours: number | null;
+  };
+  time_to_resolve: {
+    sample_size: number;
+    cycle_1_sample_size: number;
+    reopen_cycle_sample_size: number;
+    median_hours: number | null;
+    p90_hours: number | null;
+  };
+  reopen_summary: {
+    total_requests: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+    incidents_with_reopen_cycles: number;
+  };
+}
+
+export interface AnalyticsTimeseriesPoint {
+  date: string;
+  incidents_created: number;
+  reports_received: number;
+  incidents_verified: number;
+  incidents_resolved: number;
+}
+
+export interface AnalyticsTimeseries {
+  timezone: string;
+  series: AnalyticsTimeseriesPoint[];
+}
+
+export interface AnalyticsCategoryItem {
+  category: string;
+  label: string;
+  ai_enabled: boolean;
+  incidents_created: number;
+  reports_received: number;
+  open_backlog: number;
+  resolved_count: number;
+  resolution_denominator: number;
+  resolution_rate: number | null;
+  by_status: Record<string, number>;
+}
+
+export interface AnalyticsSpatialCell {
+  min_lat: number;
+  min_lng: number;
+  max_lat: number;
+  max_lng: number;
+  center_lat: number;
+  center_lng: number;
+  incident_count: number;
+  open_count: number;
+  resolved_count: number;
+}
+
+export interface AnalyticsPublishedPoint {
+  id: string;
+  public_ref: string;
+  category: string;
+  title: string;
+  status: string;
+  lat: number;
+  lng: number;
+}
+
+export interface AnalyticsGeospatial {
+  cell_deg: number;
+  cells: AnalyticsSpatialCell[];
+  published_points: AnalyticsPublishedPoint[];
+}
+
+export interface AnalyticsOperatorItem {
+  operator_ref: string;
+  active_assignments: number;
+  completed_assignments: number;
+  released_assignments: number;
+  total_assignments: number;
+  duration_sample_size: number;
+  median_handling_hours: number | null;
+  p90_handling_hours: number | null;
+}
+
+export interface AnalyticsOperatorsResponse {
+  operators: AnalyticsOperatorItem[];
+  caveat: string;
+}
+
+export interface AnalyticsIncidentDetail {
+  id: string;
+  public_ref: string;
+  category: string;
+  category_label: string;
+  status: string;
+  visibility: string;
+  cycle: number;
+  public_title: string | null;
+  system_priority: number | null;
+  effective_priority: number | null;
+  manual_override_active: boolean;
+  critical_flag: boolean;
+  priority_breakdown: PriorityBreakdown | null;
+  severity_summary: {
+    assessment_count: number;
+    succeeded_count: number;
+    unable_to_assess_count: number;
+    max_visual_score: number | null;
+    latest_model_version: string | null;
+  };
+  report_counts: {
+    total: number;
+    pending: number;
+    accepted: number;
+    rejected: number;
+  };
+  reopen_summary: {
+    total: number;
+    pending: number;
+    approved: number;
+    rejected: number;
+  };
+  status_timeline: Array<{
+    cycle: number;
+    from_status: string | null;
+    to_status: string;
+    occurred_at: string;
+  }>;
+  created_at: string;
+  published_at: string | null;
+  verified_at: string | null;
+  resolved_at: string | null;
+}

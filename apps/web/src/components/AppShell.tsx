@@ -42,6 +42,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               Laporan Saya
             </Link>
             <Link
+              to="/notifikasi"
+              className="rounded px-3 py-2 font-medium text-[var(--sk-ink)] hover:bg-[var(--sk-surface-muted)]"
+            >
+              Notifikasi
+            </Link>
+            <Link
               to="/daftar"
               className="rounded px-3 py-2 font-medium text-[var(--sk-ink)] hover:bg-[var(--sk-surface-muted)]"
             >
@@ -65,6 +71,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               Operasional
             </Link>
+            <Link
+              to="/analitik"
+              className="rounded border border-[var(--sk-border)] px-3 py-2 font-medium text-[var(--sk-ink)] hover:bg-[var(--sk-surface-muted)]"
+            >
+              Analitik
+            </Link>
           </nav>
         </div>
       </header>
@@ -75,8 +87,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <footer className="border-t border-[var(--sk-border)] bg-[var(--sk-surface)] py-4">
         <div className="mx-auto max-w-5xl px-4 text-xs text-[var(--sk-ink-muted)]">
-          SuaraKota · M3 Operator Lifecycle · Akses internal wajib MFA aktif; seluruh mutasi
-          tercatat dalam audit trail.
+          SuaraKota · M6 Observer & Notifikasi · Akses internal wajib MFA aktif; seluruh mutasi dan
+          ekspor tercatat dalam audit trail.
         </div>
       </footer>
     </div>

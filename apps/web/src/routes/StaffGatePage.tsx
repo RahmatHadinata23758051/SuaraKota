@@ -82,9 +82,21 @@ export function StaffGatePage() {
 
           {(actorQuery.data.role === "operator" || actorQuery.data.role === "observer") &&
             actorQuery.data.mfa_verified_in_session && (
-              <div role="status" className="rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900">
-                Otorisasi sesi internal valid untuk peran{" "}
-                <strong>{actorQuery.data.role}</strong>. Modul operasional penuh akan dibuka pada M3/M6.
+              <div role="status" className="rounded border border-green-300 bg-green-50 p-3 text-sm text-green-900 space-y-2">
+                <p>
+                  Otorisasi sesi internal valid untuk peran{" "}
+                  <strong>{actorQuery.data.role}</strong>.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Link to="/analitik" className="sk-btn-primary text-xs">
+                    Buka Analitik Observer
+                  </Link>
+                  {actorQuery.data.role === "operator" && (
+                    <Link to="/ops" className="sk-btn-secondary text-xs">
+                      Buka Antrean Operasional
+                    </Link>
+                  )}
+                </div>
               </div>
             )}
 
