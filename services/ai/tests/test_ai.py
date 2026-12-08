@@ -154,9 +154,6 @@ def test_render_annotated_image_outputs_exif_free_jpeg() -> None:
     out_bytes, out_w, out_h = render_annotated_image(
         raw_bytes=raw,
         objects=objects,
-        category="road_damage",
-        visual_score=42.5,
-        model_version="road-pdd2026-v1",
     )
     assert out_bytes.startswith(b"\xff\xd8")
     assert (out_w, out_h) == (src_w, src_h)
@@ -215,3 +212,30 @@ def test_internal_inference_uploads_annotated_image_to_s3() -> None:
     assert ann_meta["mime"] == "image/jpeg"
     assert ann_meta["bytes"] == len(ann_body)
     assert ann_meta["width"] > 0 and ann_meta["height"] > 0
+
+
+def test_render_annotated_image_caps_max_edge() -> None:
+    import io
+    from app.annotate import render_annotated_image
+
+    big_img = Image.new("RGB", (2400, 1800), (80, 82, 85))
+    buf = io.BytesIO()
+    big_img.save(buf, format="JPEG", quality=85)
+    raw = buf.getvalue()
+
+    out_bytes, out_w, out_h = render_annotated_image(
+        raw_bytes=raw,
+        objects=[
+            {
+                "class": "pothole",
+                "confidence": 0.9,
+                "bbox_xyxy": [600, 900, 1200, 1350],
+            }
+        ],
+        max_edge=1600,
+    )
+    assert out_bytes.startswith(b"\xff\xd8")
+    assert (out_w, out_h) == (1600, 1200)
+    with Image.open(io.BytesIO(out_bytes)) as ann_img:
+        assert ann_img.size == (1600, 1200)
+        assert not ann_img.getexif()

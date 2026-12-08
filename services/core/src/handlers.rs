@@ -3,7 +3,8 @@ use std::io::Cursor;
 
 use axum::body::Body;
 use axum::extract::{Multipart, Query};
-use image::{ImageFormat, ImageReader};
+use image::metadata::Orientation;
+use image::{ImageDecoder, ImageFormat, ImageReader};
 use laravel::container::Inject;
 use laravel::http::{HeaderMap, IntoResponse, Json, Response, StatusCode, header};
 use laravel::routing::Params;
@@ -180,6 +181,84 @@ fn sniff_allowed_image_mime(bytes: &[u8]) -> Option<&'static str> {
     None
 }
 
+fn sanitize_and_orient_image(raw_bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), Response> {
+    const MAX_PIXELS: u64 = 20_000_000;
+
+    let dim_reader = ImageReader::new(Cursor::new(raw_bytes))
+        .with_guessed_format()
+        .map_err(|_| {
+            json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA",
+                "Unrecognized image stream",
+            )
+        })?;
+    let (pre_w, pre_h) = dim_reader.into_dimensions().map_err(|_| {
+        json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "CORRUPT_IMAGE",
+            "Failed to read image dimensions",
+        )
+    })?;
+    if pre_w == 0 || pre_h == 0 || (pre_w as u64) * (pre_h as u64) > MAX_PIXELS {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "IMAGE_TOO_LARGE",
+            "Image exceeds 20 megapixels",
+        ));
+    }
+
+    let reader = ImageReader::new(Cursor::new(raw_bytes))
+        .with_guessed_format()
+        .map_err(|_| {
+            json_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA",
+                "Unrecognized image stream",
+            )
+        })?;
+    let mut decoder = reader.into_decoder().map_err(|_| {
+        json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "CORRUPT_IMAGE",
+            "Failed to initialize image decoder",
+        )
+    })?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|_| {
+        json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "CORRUPT_IMAGE",
+            "Failed to decode image",
+        )
+    })?;
+    decoded.apply_orientation(orientation);
+
+    let width = decoded.width();
+    let height = decoded.height();
+    if width == 0 || height == 0 || (width as u64) * (height as u64) > MAX_PIXELS {
+        return Err(json_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "IMAGE_TOO_LARGE",
+            "Image exceeds 20 megapixels",
+        ));
+    }
+
+    let mut clean_jpeg = Vec::new();
+    decoded
+        .to_rgb8()
+        .write_to(&mut Cursor::new(&mut clean_jpeg), ImageFormat::Jpeg)
+        .map_err(|_| {
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "IMAGE_ENCODE_FAILED",
+                "Failed to generate sanitized derivative",
+            )
+        })?;
+
+    Ok((clean_jpeg, width, height))
+}
+
 pub async fn stage_media(
     state: Inject<AppState>,
     headers: HeaderMap,
@@ -198,7 +277,6 @@ pub async fn stage_media(
     }
 
     const MAX_BYTES: usize = 10 * 1024 * 1024;
-    const MAX_PIXELS: u64 = 20_000_000;
 
     let mut file_bytes: Option<Vec<u8>> = None;
     while let Ok(Some(field)) = multipart.next_field().await {
@@ -245,80 +323,10 @@ pub async fn stage_media(
         );
     };
 
-    let dim_reader = match ImageReader::new(Cursor::new(&raw_bytes)).with_guessed_format() {
-        Ok(r) => r,
-        Err(_) => {
-            return json_error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "UNSUPPORTED_MEDIA",
-                "Unrecognized image stream",
-            );
-        }
+    let (clean_jpeg, width, height) = match sanitize_and_orient_image(&raw_bytes) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
-
-    let (pre_w, pre_h) = match dim_reader.into_dimensions() {
-        Ok(dims) => dims,
-        Err(_) => {
-            return json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "CORRUPT_IMAGE",
-                "Failed to read image dimensions",
-            );
-        }
-    };
-    if pre_w == 0 || pre_h == 0 || (pre_w as u64) * (pre_h as u64) > MAX_PIXELS {
-        return json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "IMAGE_TOO_LARGE",
-            "Image exceeds 20 megapixels",
-        );
-    }
-
-    let reader = match ImageReader::new(Cursor::new(&raw_bytes)).with_guessed_format() {
-        Ok(r) => r,
-        Err(_) => {
-            return json_error(
-                StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "UNSUPPORTED_MEDIA",
-                "Unrecognized image stream",
-            );
-        }
-    };
-
-    let decoded = match reader.decode() {
-        Ok(img) => img,
-        Err(_) => {
-            return json_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "CORRUPT_IMAGE",
-                "Failed to decode image",
-            );
-        }
-    };
-
-    let width = decoded.width();
-    let height = decoded.height();
-    if width == 0 || height == 0 || (width as u64) * (height as u64) > MAX_PIXELS {
-        return json_error(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "IMAGE_TOO_LARGE",
-            "Image exceeds 20 megapixels",
-        );
-    }
-
-    // Re-encode to JPEG to strip all EXIF/GPS/XMP metadata from public derivative
-    let mut clean_jpeg = Vec::new();
-    if decoded
-        .to_rgb8()
-        .write_to(&mut Cursor::new(&mut clean_jpeg), ImageFormat::Jpeg)
-        .is_err()
-    {
-        return json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "IMAGE_ENCODE_FAILED",
-            "Failed to generate sanitized derivative",
-        );
-    }
 
     let media_id = Uuid::new_v4();
     let raw_key = format!("raw/{media_id}");
@@ -623,7 +631,6 @@ pub async fn create_report(
         }
     };
 
-    let primary_media_id = input.media_ids[0];
     let media_rows = sqlx::query(
         r#"
         SELECT id, owner_subject, state, raw_storage_key, raw_sha256,
@@ -638,7 +645,7 @@ pub async fn create_report(
     .fetch_all(&mut *tx)
     .await;
 
-    let (raw_storage_key, raw_sha256): (String, String) = match media_rows {
+    let staged_media: Vec<(Uuid, String, String)> = match media_rows {
         Ok(rows) => {
             if rows.len() != input.media_ids.len() {
                 return json_error(
@@ -647,7 +654,7 @@ pub async fn create_report(
                     "One or more staged media IDs were not found",
                 );
             }
-            let mut primary_pair: Option<(String, String)> = None;
+            let mut by_id = std::collections::HashMap::with_capacity(rows.len());
             for r in rows {
                 let mid: Uuid = r.get("id");
                 let owner: String = r.get("owner_subject");
@@ -660,20 +667,26 @@ pub async fn create_report(
                         "Media does not belong to caller, is already committed, or has expired",
                     );
                 }
-                if mid == primary_media_id {
-                    primary_pair = Some((r.get("raw_storage_key"), r.get("raw_sha256")));
-                }
+                by_id.insert(
+                    mid,
+                    (
+                        r.get::<String, _>("raw_storage_key"),
+                        r.get::<String, _>("raw_sha256"),
+                    ),
+                );
             }
-            match primary_pair {
-                Some(pair) => pair,
-                None => {
+            let mut ordered = Vec::with_capacity(input.media_ids.len());
+            for mid in &input.media_ids {
+                let Some((key, sha)) = by_id.remove(mid) else {
                     return json_error(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         "MEDIA_NOT_FOUND",
                         "Primary staged media not found",
                     );
-                }
+                };
+                ordered.push((*mid, key, sha));
             }
+            ordered
         }
         Err(e) => {
             return json_error(
@@ -843,7 +856,7 @@ pub async fn create_report(
         );
     }
 
-    let mut job_id: Option<Uuid> = None;
+    let mut job_ids: Vec<Uuid> = Vec::new();
     let ai_status = if ai_enabled {
         let active_model_version: Option<String> = sqlx::query_scalar(
             r#"
@@ -863,41 +876,44 @@ pub async fn create_report(
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "synthetic-poc-1".to_string());
 
-        let jid = Uuid::new_v4();
-        let dedupe_key = format!("assess:{report_id}:{selected_model_version}");
-        let payload = serde_json::json!({
-            "job_id": jid,
-            "report_id": report_id,
-            "incident_id": incident_id,
-            "input_media_id": primary_media_id,
-            "category": input.category,
-            "model_version": selected_model_version,
-            "s3_key": raw_storage_key,
-            "sha256": raw_sha256,
-        });
-        if let Err(e) = sqlx::query(
-            r#"
-            INSERT INTO app.outbox_jobs (id, kind, dedupe_key, payload, state)
-            VALUES ($1, 'ai_assessment', $2, $3, 'queued')
-            "#,
-        )
-        .bind(jid)
-        .bind(dedupe_key)
-        .bind(payload)
-        .execute(&mut *tx)
-        .await
-        {
-            return json_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "DB_ERROR",
-                format!("Failed to enqueue outbox job: {e}"),
-            );
+        for (mid, s3_key, sha256) in &staged_media {
+            let jid = Uuid::new_v4();
+            let dedupe_key = format!("assess:{report_id}:{mid}:{selected_model_version}");
+            let payload = serde_json::json!({
+                "job_id": jid,
+                "report_id": report_id,
+                "incident_id": incident_id,
+                "input_media_id": mid,
+                "category": input.category,
+                "model_version": selected_model_version,
+                "s3_key": s3_key,
+                "sha256": sha256,
+            });
+            if let Err(e) = sqlx::query(
+                r#"
+                INSERT INTO app.outbox_jobs (id, kind, dedupe_key, payload, state)
+                VALUES ($1, 'ai_assessment', $2, $3, 'queued')
+                "#,
+            )
+            .bind(jid)
+            .bind(dedupe_key)
+            .bind(payload)
+            .execute(&mut *tx)
+            .await
+            {
+                return json_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "DB_ERROR",
+                    format!("Failed to enqueue outbox job: {e}"),
+                );
+            }
+            job_ids.push(jid);
         }
-        job_id = Some(jid);
         "queued"
     } else {
         "not_applicable"
     };
+    let job_id = job_ids.first().copied();
 
     if let Err(e) = sqlx::query(
         r#"
@@ -935,7 +951,8 @@ pub async fn create_report(
             "incident_status": incident_status,
             "linked_existing": linked_existing,
             "ai_job_status": ai_status,
-            "job_id": job_id
+            "job_id": job_id,
+            "job_ids": job_ids
         },
         "meta": { "request_id": correlation_id.to_string() }
     });

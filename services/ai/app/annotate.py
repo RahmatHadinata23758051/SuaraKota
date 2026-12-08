@@ -75,18 +75,26 @@ def _load_label_font(target_px: int) -> ImageFont.ImageFont | ImageFont.FreeType
 def render_annotated_image(
     raw_bytes: bytes,
     objects: list[dict[str, Any]],
-    category: str,
-    visual_score: float | None,
-    model_version: str,
+    max_edge: int = 1600,
 ) -> tuple[bytes, int, int]:
     """Render masks, bounding boxes, and compact labels onto an EXIF-stripped RGB JPEG."""
     with Image.open(io.BytesIO(raw_bytes)) as src:
         base = ImageOps.exif_transpose(src).convert("RGBA")
 
     orig_w, orig_h = base.size
-    mask_layer = Image.new("RGBA", (orig_w, orig_h), (0, 0, 0, 0))
-    stroke_w = max(2, min(orig_w, orig_h) // 220)
-    font = _load_label_font(max(12, min(orig_w, orig_h) // 36))
+    longest = max(orig_w, orig_h)
+    if max_edge > 0 and longest > max_edge:
+        scale = float(max_edge) / float(longest)
+        out_w = max(1, int(round(orig_w * scale)))
+        out_h = max(1, int(round(orig_h * scale)))
+        base = base.resize((out_w, out_h), Image.Resampling.BILINEAR)
+    else:
+        scale = 1.0
+        out_w, out_h = orig_w, orig_h
+
+    mask_layer = Image.new("RGBA", (out_w, out_h), (0, 0, 0, 0))
+    stroke_w = max(2, min(out_w, out_h) // 220)
+    font = _load_label_font(max(12, min(out_w, out_h) // 36))
 
     # 1. Composite semi-transparent segmentation masks first so boxes & labels stay sharp above.
     for obj in objects:
@@ -96,9 +104,9 @@ def render_annotated_image(
         if mask is not None and bool(np.any(mask)):
             mask_u8 = mask.astype(np.uint8) * 85
             alpha_img = Image.fromarray(mask_u8, mode="L").resize(
-                (orig_w, orig_h), Image.Resampling.NEAREST
+                (out_w, out_h), Image.Resampling.NEAREST
             )
-            fill_img = Image.new("RGBA", (orig_w, orig_h), (*color, 255))
+            fill_img = Image.new("RGBA", (out_w, out_h), (*color, 255))
             fill_img.putalpha(alpha_img)
             mask_layer = Image.alpha_composite(mask_layer, fill_img)
 
@@ -115,10 +123,10 @@ def render_annotated_image(
         bbox = obj.get("bbox_xyxy")
         if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
             continue
-        x1 = max(0, min(orig_w - 1, int(round(float(bbox[0])))))
-        y1 = max(0, min(orig_h - 1, int(round(float(bbox[1])))))
-        x2 = max(x1 + 1, min(orig_w - 1, int(round(float(bbox[2])))))
-        y2 = max(y1 + 1, min(orig_h - 1, int(round(float(bbox[3])))))
+        x1 = max(0, min(out_w - 1, int(round(float(bbox[0]) * scale))))
+        y1 = max(0, min(out_h - 1, int(round(float(bbox[1]) * scale))))
+        x2 = max(x1 + 1, min(out_w - 1, int(round(float(bbox[2]) * scale))))
+        y2 = max(y1 + 1, min(out_h - 1, int(round(float(bbox[3]) * scale))))
 
         draw.rectangle([x1, y1, x2, y2], outline=(*color, 255), width=stroke_w)
 
@@ -129,8 +137,8 @@ def render_annotated_image(
         pill_w = tw + pad_x * 2
         pill_h = th + pad_y * 2
 
-        lx = max(0, min(orig_w - pill_w, x1))
-        ly = y1 - pill_h - 2 if y1 >= pill_h + 2 else min(orig_h - pill_h, y1 + stroke_w + 2)
+        lx = max(0, min(out_w - pill_w, x1))
+        ly = y1 - pill_h - 2 if y1 >= pill_h + 2 else min(out_h - pill_h, y1 + stroke_w + 2)
 
         draw.rounded_rectangle(
             [lx, ly, lx + pill_w, ly + pill_h],
@@ -142,4 +150,4 @@ def render_annotated_image(
     # 3. Export EXIF-stripped JPEG derivative.
     out = io.BytesIO()
     canvas.convert("RGB").save(out, format="JPEG", quality=88, optimize=True)
-    return out.getvalue(), orig_w, orig_h
+    return out.getvalue(), out_w, out_h

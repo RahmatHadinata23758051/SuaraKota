@@ -546,15 +546,26 @@ pub async fn ops_incident_detail(
     let media_rows = sqlx::query(
         r#"
         SELECT DISTINCT m.id, m.report_id, m.incident_id, m.reopen_request_id, m.derivative_of,
-               m.kind, m.moderation_state, m.width, m.height, m.created_at
+               m.kind, m.moderation_state, m.width, m.height, m.created_at,
+               (
+                   SELECT d.id
+                   FROM app.media d
+                   WHERE d.derivative_of = m.id
+                     AND d.kind = 'ai_annotated'
+                     AND (NOT $2 OR d.moderation_state = 'approved')
+                   ORDER BY d.created_at DESC
+                   LIMIT 1
+               ) AS annotated_media_id
         FROM app.media m
         LEFT JOIN app.reports r ON r.id = m.report_id
         LEFT JOIN app.reopen_requests rr ON rr.id = m.reopen_request_id
-        WHERE m.incident_id = $1 OR r.incident_id = $1 OR rr.incident_id = $1
+        WHERE (m.incident_id = $1 OR r.incident_id = $1 OR rr.incident_id = $1)
+          AND m.kind <> 'ai_annotated'
         ORDER BY m.created_at ASC
         "#,
     )
     .bind(incident_id)
+    .bind(is_observer)
     .fetch_all(&state.pool)
     .await
     .unwrap_or_default();
@@ -563,8 +574,13 @@ pub async fn ops_incident_detail(
         .into_iter()
         .filter(|m| !is_observer || m.get::<String, _>("moderation_state") == "approved")
         .map(|m| {
+            let id: Uuid = m.get("id");
+            let annotated_media_id: Option<Uuid> = m.get("annotated_media_id");
             serde_json::json!({
-                "id": m.get::<Uuid, _>("id"),
+                "id": id,
+                "display_media_id": annotated_media_id.unwrap_or(id),
+                "annotated_media_id": annotated_media_id,
+                "annotated_media_url": annotated_media_id.map(|aid| format!("/api/v1/media/{aid}")),
                 "report_id": m.get::<Option<Uuid>, _>("report_id"),
                 "incident_id": m.get::<Option<Uuid>, _>("incident_id"),
                 "reopen_request_id": m.get::<Option<Uuid>, _>("reopen_request_id"),
@@ -1076,13 +1092,31 @@ pub async fn review_report(
         );
     }
 
+    let accepted_remaining: i64 = if decision == "rejected" {
+        sqlx::query_scalar(
+            r#"
+            SELECT count(*)::bigint
+            FROM app.reports r
+            INNER JOIN app.incidents i ON i.id = r.incident_id
+            WHERE r.incident_id = $1 AND r.cycle = i.cycle AND r.review_state = 'accepted'
+            "#,
+        )
+        .bind(incident_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap_or(0)
+    } else {
+        0
+    };
+    let force_clear = decision == "rejected" && accepted_remaining == 0;
+
     let prio_outcome = match recompute_incident_priority_tx(
         &mut tx,
         incident_id,
         &actor.subject,
         "recompute",
         None,
-        false,
+        force_clear,
     )
     .await
     {

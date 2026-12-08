@@ -247,9 +247,10 @@ def _run_road_segmentation(raw_bytes: bytes, category: str, spec: ModelSpec) -> 
     sess = spec.get_session()
     logits_chw = sess.run([spec.output_name], {spec.input_name: nchw})[0][0]
 
+    det_mask = qa.detection_mask_model if qa.detection_mask_model is not None else qa.roi_mask_model
     objects, union_orig, largest_orig = extract_mask_objects(
         logits_chw=logits_chw,
-        roi_mask=qa.roi_mask_model,
+        roi_mask=det_mask,
         labels=spec.labels,
         orig_w=orig_w,
         orig_h=orig_h,
@@ -538,9 +539,6 @@ def internal_inference(
             ann_bytes, ann_w, ann_h = render_annotated_image(
                 raw_bytes=raw_bytes,
                 objects=result["objects"],
-                category=req.category,
-                visual_score=result.get("visual_score"),
-                model_version=str(result.get("model_version", req.model_version)),
             )
             ann_sha256 = hashlib.sha256(ann_bytes).hexdigest()
             ann_key = f"annotated/{req.report_id}/{req.job_id}.jpg"

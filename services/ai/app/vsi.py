@@ -46,6 +46,7 @@ class QualityAssessment:
     road_roi_ratio: float
     roi_mask_model: np.ndarray
     roi_pixels_orig: int
+    detection_mask_model: np.ndarray | None = None
 
 
 def laplacian_sharpness(gray: np.ndarray) -> float:
@@ -159,6 +160,7 @@ def assess_image_quality_and_roi(
         road_roi_ratio=round(road_roi_ratio, 4),
         roi_mask_model=roi_mask_model,
         roi_pixels_orig=roi_pixels_orig,
+        detection_mask_model=band_mask & (luma_m >= 8.0) & (luma_m <= 245.0),
     )
 
 

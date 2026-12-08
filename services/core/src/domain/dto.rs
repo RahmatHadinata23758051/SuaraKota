@@ -143,12 +143,14 @@ pub struct CitizenReportSummaryDto {
 #[derive(Debug, Clone, Serialize)]
 pub struct CitizenMediaRefDto {
     pub id: Uuid,
+    pub display_media_id: Uuid,
     pub kind: String,
     pub moderation_state: String,
     pub width: i32,
     pub height: i32,
     pub derivative_of: Option<Uuid>,
     pub annotated_media_id: Option<Uuid>,
+    pub annotated_media_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

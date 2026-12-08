@@ -250,7 +250,9 @@ pub async fn get_my_report_detail(
                    LIMIT 1
                ) AS annotated_media_id
         FROM app.media m
-        WHERE m.report_id = $1 AND m.owner_subject = $2
+        WHERE m.report_id = $1
+          AND m.owner_subject = $2
+          AND m.kind <> 'ai_annotated'
         ORDER BY m.created_at ASC
         "#,
     )
@@ -262,14 +264,21 @@ pub async fn get_my_report_detail(
     let media: Vec<CitizenMediaRefDto> = match media_rows {
         Ok(rows) => rows
             .into_iter()
-            .map(|m| CitizenMediaRefDto {
-                id: m.get("id"),
-                kind: m.get("kind"),
-                moderation_state: m.get("moderation_state"),
-                width: m.get("width"),
-                height: m.get("height"),
-                derivative_of: m.get("derivative_of"),
-                annotated_media_id: m.get("annotated_media_id"),
+            .map(|m| {
+                let id: Uuid = m.get("id");
+                let annotated_media_id: Option<Uuid> = m.get("annotated_media_id");
+                CitizenMediaRefDto {
+                    id,
+                    display_media_id: annotated_media_id.unwrap_or(id),
+                    kind: m.get("kind"),
+                    moderation_state: m.get("moderation_state"),
+                    width: m.get("width"),
+                    height: m.get("height"),
+                    derivative_of: m.get("derivative_of"),
+                    annotated_media_id,
+                    annotated_media_url: annotated_media_id
+                        .map(|aid| format!("/api/v1/media/{aid}")),
+                }
             })
             .collect(),
         Err(e) => {
