@@ -1,5 +1,5 @@
 :root {
-  /* Calm civic palette — high contrast WCAG 2.2 AA/AAA */
+  /* Modern Civic & Analytics palette — high contrast WCAG 2.2 AA/AAA */
   --sk-bg: #f8fafc;
   --sk-surface: #ffffff;
   --sk-surface-muted: #f1f5f9;
@@ -8,12 +8,21 @@
   --sk-ink: #0f172a;
   --sk-ink-muted: #475569;
 
-  --sk-primary: #0f4c5c;
-  --sk-primary-hover: #0a3642;
-  --sk-primary-soft: #ecfeff;
+  --sk-primary: #1d4ed8;
+  --sk-primary-hover: #1e40af;
+  --sk-primary-soft: #eff6ff;
   --sk-primary-ink: #ffffff;
-  --sk-accent: #0369a1;
-  --sk-focus: #0284c7;
+  --sk-accent: #0284c7;
+  --sk-focus: #2563eb;
+
+  /* Data visualization semantic palette */
+  --sk-chart-blue: #2563eb;
+  --sk-chart-sky: #0284c7;
+  --sk-chart-indigo: #4f46e5;
+  --sk-chart-emerald: #059669;
+  --sk-chart-amber: #d97706;
+  --sk-chart-rose: #dc2626;
+  --sk-chart-teal: #0d9488;
 
   /* Status tokens */
   --sk-status-submitted-bg: #f1f5f9;

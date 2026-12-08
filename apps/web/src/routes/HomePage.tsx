@@ -48,10 +48,10 @@ export function HomePage() {
   return (
     <div className="space-y-6">
       <section className="sk-card overflow-hidden">
-        <div className="border-b border-[var(--sk-border)] bg-gradient-to-r from-slate-50 via-white to-cyan-50/40 p-6">
+        <div className="border-b border-[var(--sk-border)] bg-gradient-to-r from-slate-50 via-white to-blue-50/60 p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="max-w-2xl space-y-1.5">
-              <p className="inline-flex items-center gap-1.5 rounded-full border border-cyan-200 bg-cyan-50 px-2.5 py-0.5 text-xs font-semibold text-[var(--sk-primary)]">
+              <p className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-[var(--sk-primary)]">
                 <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
                 Portal Transparansi Terverifikasi
               </p>

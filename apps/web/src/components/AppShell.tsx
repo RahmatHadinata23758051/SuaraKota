@@ -42,7 +42,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const staffLinkClass = (target: string) =>
     `inline-flex min-h-[38px] items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-sm font-medium transition-colors ${
       isActive(target)
-        ? "border-[var(--sk-primary)] bg-cyan-50/70 text-[var(--sk-primary)] font-semibold"
+        ? "border-[var(--sk-primary)] bg-[var(--sk-primary-soft)] text-[var(--sk-primary)] font-semibold"
         : "border-[var(--sk-border)] bg-white text-[var(--sk-ink)] hover:bg-slate-50"
     }`;
 
