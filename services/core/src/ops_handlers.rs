@@ -10,6 +10,7 @@ use suarakota_core::auth::VerifiedActor;
 use suarakota_core::domain::dto::{ApiMeta, ApiSuccess};
 use suarakota_core::domain::policy::{self, IncidentStatus};
 use suarakota_core::domain::priority;
+use suarakota_core::notifications::{notify_incident_citizens_tx, notify_single_citizen_tx};
 use suarakota_core::priority_engine::{fetch_priority_snapshot, recompute_incident_priority_tx};
 
 use crate::handlers::{AppState, authenticate, json_error, policy_err_response};
@@ -21,6 +22,7 @@ fn ok_meta(correlation_id: Uuid) -> ApiMeta {
 }
 
 struct LockedIncident {
+    public_ref: String,
     status: String,
     visibility: String,
     cycle: i32,
@@ -37,7 +39,7 @@ async fn lock_owned_incident(
 ) -> Result<LockedIncident, Response> {
     let inc = sqlx::query(
         r#"
-        SELECT id, status, visibility, cycle, revision
+        SELECT id, public_ref, status, visibility, cycle, revision
         FROM app.incidents
         WHERE id = $1
         FOR UPDATE
@@ -105,6 +107,7 @@ async fn lock_owned_incident(
     }
 
     Ok(LockedIncident {
+        public_ref: inc_row.get("public_ref"),
         status: inc_row.get("status"),
         visibility: inc_row.get("visibility"),
         cycle: inc_row.get("cycle"),
@@ -514,16 +517,23 @@ pub async fn ops_incident_detail(
     .await
     .unwrap_or_default();
 
+    let is_observer = actor.role == "observer";
+
     let reports: Vec<serde_json::Value> = reports_rows
         .into_iter()
         .map(|r| {
+            let desc_val = if is_observer {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(r.get::<Option<String>, _>("description"))
+            };
             serde_json::json!({
                 "id": r.get::<Uuid, _>("id"),
                 "reference": r.get::<String, _>("reference"),
                 "cycle": r.get::<i32, _>("cycle"),
                 "review_state": r.get::<String, _>("review_state"),
                 "review_reason": r.get::<Option<String>, _>("review_reason"),
-                "description": r.get::<Option<String>, _>("description"),
+                "description": desc_val,
                 "lat": r.get::<f64, _>("lat"),
                 "lng": r.get::<f64, _>("lng"),
                 "gps_accuracy_m": r.get::<Option<f64>, _>("gps_accuracy_m"),
@@ -551,6 +561,7 @@ pub async fn ops_incident_detail(
 
     let media: Vec<serde_json::Value> = media_rows
         .into_iter()
+        .filter(|m| !is_observer || m.get::<String, _>("moderation_state") == "approved")
         .map(|m| {
             serde_json::json!({
                 "id": m.get::<Uuid, _>("id"),
@@ -583,10 +594,15 @@ pub async fn ops_incident_detail(
     let reopen_requests: Vec<serde_json::Value> = reopen_rows
         .into_iter()
         .map(|rr| {
+            let reason_val = if is_observer {
+                "[disamarkan untuk observer]".to_string()
+            } else {
+                rr.get::<String, _>("reason")
+            };
             serde_json::json!({
                 "id": rr.get::<Uuid, _>("id"),
                 "cycle": rr.get::<i32, _>("cycle"),
-                "reason": rr.get::<String, _>("reason"),
+                "reason": reason_val,
                 "status": rr.get::<String, _>("status"),
                 "decision_reason": rr.get::<Option<String>, _>("decision_reason"),
                 "decided_at": rr.get::<Option<String>, _>("decided_at"),
@@ -996,18 +1012,29 @@ pub async fn review_report(
 
     let rep = sqlx::query(
         r#"
-        SELECT incident_id, review_state
-        FROM app.reports
-        WHERE id = $1
-        FOR UPDATE
+        SELECT r.incident_id, r.review_state, r.citizen_id, i.public_ref
+        FROM app.reports r
+        INNER JOIN app.incidents i ON i.id = r.incident_id
+        WHERE r.id = $1
+        FOR UPDATE OF r
         "#,
     )
     .bind(report_id)
     .fetch_optional(&mut *tx)
     .await;
 
-    let (incident_id, prev_state): (Uuid, String) = match rep {
-        Ok(Some(r)) => (r.get("incident_id"), r.get("review_state")),
+    let (incident_id, prev_state, report_citizen_id, inc_public_ref): (
+        Uuid,
+        String,
+        String,
+        String,
+    ) = match rep {
+        Ok(Some(r)) => (
+            r.get("incident_id"),
+            r.get("review_state"),
+            r.get("citizen_id"),
+            r.get("public_ref"),
+        ),
         Ok(None) => return json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Report not found"),
         Err(e) => {
             return json_error(
@@ -1082,6 +1109,39 @@ pub async fn review_report(
     .await
     {
         return resp;
+    }
+
+    let mut review_note_payload = serde_json::json!({
+        "public_ref": inc_public_ref,
+        "report_id": report_id,
+        "review_state": decision,
+        "title": if decision == "accepted" { "Laporan Diterima" } else { "Laporan Ditolak" },
+        "message": if decision == "accepted" {
+            format!("Laporan Anda pada insiden {} telah diterima.", inc_public_ref)
+        } else {
+            format!("Laporan Anda pada insiden {} ditolak.", inc_public_ref)
+        },
+    });
+    if decision == "rejected"
+        && let Some(r_txt) = reason
+    {
+        review_note_payload["reason"] = serde_json::json!(r_txt);
+    }
+    if let Err(e) = notify_single_citizen_tx(
+        &mut tx,
+        &report_citizen_id,
+        Some(incident_id),
+        &format!("report_{decision}"),
+        &format!("report:{report_id}:review:{decision}"),
+        review_note_payload,
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to notify report review: {e}"),
+        );
     }
 
     if let Err(e) = tx.commit().await {
@@ -1525,6 +1585,29 @@ pub async fn verify_incident(
         return resp;
     }
 
+    if let Err(e) = notify_incident_citizens_tx(
+        &mut tx,
+        incident_id,
+        false,
+        "incident_verified",
+        &format!("incident:{incident_id}:cycle:{}:status:verified", inc.cycle),
+        serde_json::json!({
+            "public_ref": inc.public_ref,
+            "status": "verified",
+            "cycle": inc.cycle,
+            "title": "Laporan Terverifikasi",
+            "message": format!("Insiden {} telah diverifikasi dan dipublikasikan: {}", inc.public_ref, title),
+        }),
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to create verification notifications: {e}"),
+        );
+    }
+
     if let Err(e) = tx.commit().await {
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1711,6 +1794,29 @@ pub async fn reject_incident(
         return resp;
     }
 
+    if let Err(e) = notify_incident_citizens_tx(
+        &mut tx,
+        incident_id,
+        true,
+        "incident_rejected",
+        &format!("incident:{incident_id}:cycle:{}:status:rejected", inc.cycle),
+        serde_json::json!({
+            "public_ref": inc.public_ref,
+            "status": "rejected",
+            "cycle": inc.cycle,
+            "title": "Insiden Ditolak",
+            "message": format!("Insiden {} ditolak pada tahap verifikasi.", inc.public_ref),
+        }),
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to create rejection notifications: {e}"),
+        );
+    }
+
     if let Err(e) = tx.commit().await {
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1884,6 +1990,32 @@ pub async fn start_incident(
     .await
     {
         return resp;
+    }
+
+    if let Err(e) = notify_incident_citizens_tx(
+        &mut tx,
+        incident_id,
+        false,
+        "incident_in_progress",
+        &format!(
+            "incident:{incident_id}:cycle:{}:status:in_progress",
+            inc.cycle
+        ),
+        serde_json::json!({
+            "public_ref": inc.public_ref,
+            "status": "in_progress",
+            "cycle": inc.cycle,
+            "title": "Penanganan Dimulai",
+            "message": format!("Insiden {} sedang dalam tahap penanganan.", inc.public_ref),
+        }),
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to create in-progress notifications: {e}"),
+        );
     }
 
     if let Err(e) = tx.commit().await {
@@ -2266,6 +2398,29 @@ pub async fn resolve_incident(
     .await
     {
         return resp;
+    }
+
+    if let Err(e) = notify_incident_citizens_tx(
+        &mut tx,
+        incident_id,
+        false,
+        "incident_resolved",
+        &format!("incident:{incident_id}:cycle:{}:status:resolved", inc.cycle),
+        serde_json::json!({
+            "public_ref": inc.public_ref,
+            "status": "resolved",
+            "cycle": inc.cycle,
+            "title": "Insiden Selesai Ditangani",
+            "message": format!("Insiden {} telah ditandai selesai: {}", inc.public_ref, summary),
+        }),
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to create resolution notifications: {e}"),
+        );
     }
 
     if let Err(e) = tx.commit().await {
@@ -2677,7 +2832,7 @@ pub async fn decide_reopen_request(
 
     let rr_row = sqlx::query(
         r#"
-        SELECT incident_id, status
+        SELECT incident_id, status, citizen_id
         FROM app.reopen_requests
         WHERE id = $1
         FOR UPDATE
@@ -2687,8 +2842,8 @@ pub async fn decide_reopen_request(
     .fetch_optional(&mut *tx)
     .await;
 
-    let (incident_id, rr_status): (Uuid, String) = match rr_row {
-        Ok(Some(r)) => (r.get("incident_id"), r.get("status")),
+    let (incident_id, rr_status, reopen_citizen_id): (Uuid, String, String) = match rr_row {
+        Ok(Some(r)) => (r.get("incident_id"), r.get("status"), r.get("citizen_id")),
         Ok(None) => {
             return json_error(
                 StatusCode::NOT_FOUND,
@@ -2857,6 +3012,54 @@ pub async fn decide_reopen_request(
             return resp;
         }
 
+        if let Err(e) = notify_single_citizen_tx(
+            &mut tx,
+            &reopen_citizen_id,
+            Some(incident_id),
+            "reopen_approved",
+            &format!("reopen:{reopen_id}:decision:approved"),
+            serde_json::json!({
+                "public_ref": inc.public_ref,
+                "reopen_request_id": reopen_id,
+                "cycle": new_cycle,
+                "decision": "approved",
+                "reason": reason,
+                "title": "Permintaan Reopen Disetujui",
+                "message": format!("Permintaan buka kembali Anda pada insiden {} disetujui (siklus {}).", inc.public_ref, new_cycle),
+            }),
+        )
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to notify reopen requester: {e}"),
+            );
+        }
+
+        if let Err(e) = notify_incident_citizens_tx(
+            &mut tx,
+            incident_id,
+            false,
+            "incident_reopened",
+            &format!("incident:{incident_id}:cycle:{new_cycle}:reopened"),
+            serde_json::json!({
+                "public_ref": inc.public_ref,
+                "status": "under_review",
+                "cycle": new_cycle,
+                "title": "Insiden Dibuka Kembali",
+                "message": format!("Insiden {} dibuka kembali ke tahap peninjauan ulang (siklus {}).", inc.public_ref, new_cycle),
+            }),
+        )
+        .await
+        {
+            return json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "DB_ERROR",
+                format!("Failed to notify reopen followers: {e}"),
+            );
+        }
+
         if let Err(e) = tx.commit().await {
             return json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2938,6 +3141,31 @@ pub async fn decide_reopen_request(
     .await
     {
         return resp;
+    }
+
+    if let Err(e) = notify_single_citizen_tx(
+        &mut tx,
+        &reopen_citizen_id,
+        Some(incident_id),
+        "reopen_rejected",
+        &format!("reopen:{reopen_id}:decision:rejected"),
+        serde_json::json!({
+            "public_ref": inc.public_ref,
+            "reopen_request_id": reopen_id,
+            "cycle": inc.cycle,
+            "decision": "rejected",
+            "reason": reason,
+            "title": "Permintaan Reopen Ditolak",
+            "message": format!("Permintaan buka kembali Anda pada insiden {} ditolak.", inc.public_ref),
+        }),
+    )
+    .await
+    {
+        return json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to notify reopen rejection: {e}"),
+        );
     }
 
     if let Err(e) = tx.commit().await {

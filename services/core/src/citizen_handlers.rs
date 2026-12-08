@@ -11,8 +11,9 @@ use uuid::Uuid;
 
 use suarakota_core::domain::dto::{
     ApiCollection, ApiCollectionMeta, ApiMeta, ApiSuccess, CitizenLinkedIncidentDto,
-    CitizenMediaRefDto, CitizenReopenSummaryDto, CitizenReportDetailDto, CitizenReportLocationDto,
-    CitizenReportSummaryDto, PublicTimelineItemDto, decode_cursor, encode_cursor,
+    CitizenMediaRefDto, CitizenNotificationDto, CitizenReopenSummaryDto, CitizenReportDetailDto,
+    CitizenReportLocationDto, CitizenReportSummaryDto, NotificationCollection,
+    NotificationCollectionMeta, PublicTimelineItemDto, decode_cursor, encode_cursor,
 };
 use suarakota_core::domain::policy;
 
@@ -723,6 +724,223 @@ pub async fn list_my_reopen_requests(state: Inject<AppState>, headers: HeaderMap
             StatusCode::INTERNAL_SERVER_ERROR,
             "DB_ERROR",
             format!("Failed to list reopen requests: {e}"),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct MyNotificationsQuery {
+    pub limit: Option<i64>,
+    pub cursor: Option<String>,
+    pub unread_only: Option<bool>,
+}
+
+pub async fn list_my_notifications(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<MyNotificationsQuery>,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(resp) = policy::require_citizen(&actor).map_err(policy_err_response) {
+        return resp;
+    }
+
+    let limit = match q.limit {
+        Some(l) if !(1..=100).contains(&l) => {
+            return json_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_LIMIT",
+                "Pagination limit must be between 1 and 100",
+            );
+        }
+        Some(l) => l,
+        None => 20,
+    };
+
+    let cursor_parts = match q.cursor.as_deref() {
+        Some(raw) if !raw.is_empty() => match decode_cursor(raw) {
+            Some(parts) => Some(parts),
+            None => {
+                return json_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_CURSOR",
+                    "Malformed pagination cursor",
+                );
+            }
+        },
+        _ => None,
+    };
+
+    let (cursor_ts, cursor_id) = match cursor_parts {
+        Some((ts, id)) => (Some(ts), Some(id)),
+        None => (None, None),
+    };
+    let unread_only = q.unread_only.unwrap_or(false);
+
+    let unread_count: i64 = sqlx::query_scalar(
+        r#"
+        SELECT count(*)::bigint
+        FROM app.notifications
+        WHERE citizen_id = $1 AND read_at IS NULL
+        "#,
+    )
+    .bind(&actor.subject)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(0);
+
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            n.id,
+            n.incident_id,
+            i.public_ref,
+            n.kind,
+            n.safe_payload,
+            to_char(n.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS read_at,
+            to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS created_at,
+            to_char(n.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts
+        FROM app.notifications n
+        LEFT JOIN app.incidents i ON i.id = n.incident_id
+        WHERE n.citizen_id = $1
+          AND ($2 = false OR n.read_at IS NULL)
+          AND (
+              $3::text IS NULL
+              OR (n.created_at, n.id) < ($3::timestamptz, $4::uuid)
+          )
+        ORDER BY n.created_at DESC, n.id DESC
+        LIMIT $5
+        "#,
+    )
+    .bind(&actor.subject)
+    .bind(unread_only)
+    .bind(cursor_ts.as_deref())
+    .bind(cursor_id)
+    .bind(limit + 1)
+    .fetch_all(&state.pool)
+    .await;
+
+    match rows {
+        Ok(mut rows) => {
+            let has_more = rows.len() as i64 > limit;
+            if has_more {
+                rows.truncate(limit as usize);
+            }
+            let next_cursor = if has_more {
+                rows.last().map(|r| {
+                    let ts: String = r.get("cursor_ts");
+                    let id: Uuid = r.get("id");
+                    encode_cursor(&ts, id)
+                })
+            } else {
+                None
+            };
+
+            let items: Vec<CitizenNotificationDto> = rows
+                .into_iter()
+                .map(|r| {
+                    let payload: serde_json::Value = r.get("safe_payload");
+                    let title = payload
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Pembaruan Status")
+                        .to_string();
+                    let message = payload
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let payload_pub_ref = payload
+                        .get("public_ref")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    let public_ref: Option<String> =
+                        r.get::<Option<String>, _>("public_ref").or(payload_pub_ref);
+
+                    CitizenNotificationDto {
+                        id: r.get("id"),
+                        incident_id: r.get("incident_id"),
+                        public_ref,
+                        kind: r.get("kind"),
+                        title,
+                        message,
+                        safe_payload: payload,
+                        read_at: r.get("read_at"),
+                        created_at: r.get("created_at"),
+                    }
+                })
+                .collect();
+
+            (
+                StatusCode::OK,
+                Json(NotificationCollection {
+                    data: items,
+                    meta: NotificationCollectionMeta {
+                        request_id: Uuid::new_v4().to_string(),
+                        next_cursor,
+                        unread_count,
+                    },
+                }),
+            )
+                .into_response()
+        }
+        Err(e) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to list citizen notifications: {e}"),
+        ),
+    }
+}
+
+pub async fn mark_notification_read(
+    state: Inject<AppState>,
+    headers: HeaderMap,
+    Params(notification_id): Params<Uuid>,
+) -> Response {
+    let actor = match authenticate(&state, &headers).await {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    if let Err(resp) = policy::require_citizen(&actor).map_err(policy_err_response) {
+        return resp;
+    }
+
+    let updated = sqlx::query(
+        r#"
+        UPDATE app.notifications
+        SET read_at = COALESCE(read_at, now())
+        WHERE id = $1 AND citizen_id = $2
+        RETURNING id,
+                  to_char(read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS read_at
+        "#,
+    )
+    .bind(notification_id)
+    .bind(&actor.subject)
+    .fetch_optional(&state.pool)
+    .await;
+
+    match updated {
+        Ok(Some(r)) => (
+            StatusCode::OK,
+            Json(ApiSuccess {
+                data: serde_json::json!({
+                    "id": r.get::<Uuid, _>("id"),
+                    "read_at": r.get::<String, _>("read_at"),
+                }),
+                meta: ApiMeta {
+                    request_id: Uuid::new_v4().to_string(),
+                },
+            }),
+        )
+            .into_response(),
+        Ok(None) => json_error(StatusCode::NOT_FOUND, "NOT_FOUND", "Notification not found"),
+        Err(e) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DB_ERROR",
+            format!("Failed to mark notification read: {e}"),
         ),
     }
 }
