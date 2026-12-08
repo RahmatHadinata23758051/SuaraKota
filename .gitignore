@@ -1,4 +1,5 @@
 # Datasets, weights & ML artifacts
+dataset/
 ml/datasets/raw/
 ml/datasets/processed/
 ml/weights/

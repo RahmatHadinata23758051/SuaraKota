@@ -75,7 +75,7 @@ async fn process_one_job(pool: &PgPool, http: &Client, cfg: &CoreConfig) -> Resu
         SET state = 'leased',
             attempts = $1,
             lease_token = $2,
-            leased_until = now() + interval '15 seconds'
+            leased_until = now() + interval '45 seconds'
         WHERE id = $3
         "#,
     )
@@ -363,7 +363,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .connect(&cfg.database_worker_url)
         .await?;
 
-    let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
+    let http = Client::builder().timeout(Duration::from_secs(30)).build()?;
 
     if once {
         let processed = process_one_job(&pool, &http, &cfg).await?;
