@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import json
 import random
+import re
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -43,6 +45,25 @@ CODE_TO_CLASS_IDX: dict[str, int] = {
     "3": 3,
 }
 
+DEFAULT_4CLASS_NUMERIC_MAP: dict[str, int] = {"0": 0, "1": 1, "2": 2, "3": 3}
+KAGGLE_5CLASS_NUMERIC_MAP: dict[str, int] = {"0": 0, "1": 1, "2": 2, "4": 3}
+
+COUNTRY_ALIASES: tuple[tuple[str, str], ...] = (
+    ("china_motorbike", "China_MotorBike"),
+    ("chinamotorbike", "China_MotorBike"),
+    ("china_motor", "China_MotorBike"),
+    ("china_drone", "China_Drone"),
+    ("chinadrone", "China_Drone"),
+    ("united_states", "United_States"),
+    ("unitedstates", "United_States"),
+    ("india", "India"),
+    ("japan", "Japan"),
+    ("czech", "Czech"),
+    ("norway", "Norway"),
+    ("usa", "United_States"),
+    ("us", "United_States"),
+)
+
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
@@ -56,12 +77,16 @@ class DetectionSample:
 
 
 def _detect_country(path: Path) -> str:
-    parts = [p for p in path.parts]
-    known = ("India", "China_MotorBike", "China_Drone", "Japan", "Czech", "Norway", "United_States")
-    for part in parts:
-        for k in known:
-            if k.lower() == part.lower():
-                return k
+    lowered_parts = [p.lower() for p in path.parts[:-1]]
+    for part in lowered_parts:
+        for alias, canonical in COUNTRY_ALIASES:
+            if part == alias:
+                return canonical
+
+    stem = path.stem.lower()
+    for alias, canonical in COUNTRY_ALIASES:
+        if stem == alias or stem.startswith(f"{alias}_") or stem.startswith(f"{alias}-"):
+            return canonical
     return "unknown"
 
 
@@ -76,6 +101,159 @@ def _detect_split_hint(path: Path) -> str:
     return "unspecified"
 
 
+def _normalize_class_name(raw_name: str) -> int | None:
+    norm = re.sub(r"[\s\-]+", "_", raw_name.strip().lower())
+    if norm in ("d00", "longitudinal_crack", "longitudinal_cracks"):
+        return 0
+    if norm in ("d10", "transverse_crack", "transverse_cracks"):
+        return 1
+    if norm in ("d20", "alligator_crack", "alligator_cracks"):
+        return 2
+    if norm in ("d40", "pothole", "potholes"):
+        return 3
+    return None
+
+
+def _extract_names_from_yaml_text(text: str) -> dict[int, str]:
+    try:
+        import yaml  # type: ignore
+
+        loaded = yaml.safe_load(text)
+        if isinstance(loaded, dict) and "names" in loaded:
+            names = loaded["names"]
+            if isinstance(names, list):
+                return {idx: str(name) for idx, name in enumerate(names)}
+            if isinstance(names, dict):
+                out: dict[int, str] = {}
+                for k, v in names.items():
+                    try:
+                        out[int(k)] = str(v)
+                    except (TypeError, ValueError):
+                        continue
+                if out:
+                    return out
+    except Exception:
+        pass
+
+    # Lightweight fallback parser when PyYAML is unavailable
+    inline_match = re.search(r"(?m)^\s*names\s*:\s*(\[[^\]]+\])", text)
+    if inline_match:
+        try:
+            parsed_list = ast.literal_eval(inline_match.group(1))
+            if isinstance(parsed_list, list):
+                return {idx: str(name) for idx, name in enumerate(parsed_list)}
+        except Exception:
+            pass
+
+    out: dict[int, str] = {}
+    in_names_block = False
+    names_indent = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if re.match(r"^\s*names\s*:\s*$", line):
+            in_names_block = True
+            names_indent = indent
+            continue
+        if in_names_block:
+            if indent <= names_indent and not stripped.startswith("-"):
+                in_names_block = False
+                continue
+            dict_m = re.match(r"^\s*(\d+)\s*:\s*(.+?)\s*$", line)
+            if dict_m:
+                idx = int(dict_m.group(1))
+                val = dict_m.group(2).strip().strip("'\"")
+                out[idx] = val
+                continue
+            list_m = re.match(r"^\s*-\s*(.+?)\s*$", line)
+            if list_m:
+                out[len(out)] = list_m.group(1).strip().strip("'\"")
+    return out
+
+
+def _load_yolo_class_map_from_metadata(data_dir: Path) -> tuple[dict[str, int], str] | None:
+    yaml_candidates = sorted(
+        [*data_dir.rglob("*.yaml"), *data_dir.rglob("*.yml")],
+        key=lambda p: (0 if p.name.lower() in ("data.yaml", "dataset.yaml") else 1, len(p.parts), str(p)),
+    )
+    for meta_path in yaml_candidates:
+        try:
+            text = meta_path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        names_by_idx = _extract_names_from_yaml_text(text)
+        if not names_by_idx:
+            continue
+        mapping: dict[str, int] = {}
+        for idx, raw_name in names_by_idx.items():
+            canonical_idx = _normalize_class_name(raw_name)
+            if canonical_idx is not None:
+                mapping[str(idx)] = canonical_idx
+        if len(set(mapping.values())) >= 3:
+            return mapping, f"metadata:{meta_path.name}"
+
+    txt_candidates = sorted(
+        [p for p in data_dir.rglob("*.txt") if p.name.lower() in ("classes.txt", "names.txt")],
+        key=lambda p: (len(p.parts), str(p)),
+    )
+    for txt_path in txt_candidates:
+        try:
+            lines = [ln.strip() for ln in txt_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        except Exception:
+            continue
+        mapping = {}
+        for idx, raw_name in enumerate(lines):
+            canonical_idx = _normalize_class_name(raw_name)
+            if canonical_idx is not None:
+                mapping[str(idx)] = canonical_idx
+        if len(set(mapping.values())) >= 3:
+            return mapping, f"metadata:{txt_path.name}"
+
+    return None
+
+
+def _resolve_yolo_numeric_map(
+    data_dir: Path,
+    yolo_txt_paths: list[Path],
+    yolo_schema: str = "auto",
+) -> tuple[dict[str, int], str]:
+    if yolo_schema == "4class":
+        return dict(DEFAULT_4CLASS_NUMERIC_MAP), "explicit_4class"
+    if yolo_schema == "5class":
+        return dict(KAGGLE_5CLASS_NUMERIC_MAP), "explicit_5class_kaggle_rdd2022"
+
+    from_meta = _load_yolo_class_map_from_metadata(data_dir)
+    if from_meta is not None:
+        return from_meta
+
+    observed_ids: set[str] = set()
+    scanned = 0
+    for txt_path in yolo_txt_paths:
+        if scanned >= 500:
+            break
+        try:
+            lines = txt_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except Exception:
+            continue
+        has_token = False
+        for raw_line in lines:
+            parts = raw_line.strip().split()
+            if len(parts) < 5:
+                continue
+            token = parts[0].strip()
+            if token.isdigit():
+                observed_ids.add(token)
+                has_token = True
+        if has_token:
+            scanned += 1
+        if "4" in observed_ids:
+            return dict(KAGGLE_5CLASS_NUMERIC_MAP), "auto_detected_5class_kaggle_rdd2022"
+
+    return dict(DEFAULT_4CLASS_NUMERIC_MAP), "auto_detected_4class_rdd2022"
+
+
 def _parse_voc_xml(xml_path: Path, img_w: int, img_h: int) -> tuple[list[tuple[float, float, float, float]], list[int]]:
     tree = ET.parse(xml_path)
     root = tree.getroot()
@@ -88,8 +266,9 @@ def _parse_voc_xml(xml_path: Path, img_w: int, img_h: int) -> tuple[list[tuple[f
     boxes: list[tuple[float, float, float, float]] = []
     labels: list[int] = []
     for obj in root.findall("object"):
-        raw_name = (obj.findtext("name") or "").strip().lower()
-        if raw_name not in CODE_TO_CLASS_IDX:
+        raw_name = (obj.findtext("name") or "").strip()
+        cid = _normalize_class_name(raw_name)
+        if cid is None:
             continue
         bb = obj.find("bndbox")
         if bb is None:
@@ -109,25 +288,35 @@ def _parse_voc_xml(xml_path: Path, img_w: int, img_h: int) -> tuple[list[tuple[f
         cx = xmin_n + 0.5 * bw
         cy = ymin_n + 0.5 * bh
         boxes.append((cx, cy, bw, bh))
-        labels.append(CODE_TO_CLASS_IDX[raw_name])
+        labels.append(cid)
     return boxes, labels
 
 
-def _parse_yolo_txt(txt_path: Path) -> tuple[list[tuple[float, float, float, float]], list[int]]:
+def _parse_yolo_txt(
+    txt_path: Path,
+    numeric_class_map: dict[str, int] | None = None,
+) -> tuple[list[tuple[float, float, float, float]], list[int]]:
+    num_map = DEFAULT_4CLASS_NUMERIC_MAP if numeric_class_map is None else numeric_class_map
     boxes: list[tuple[float, float, float, float]] = []
     labels: list[int] = []
     for raw_line in txt_path.read_text(encoding="utf-8", errors="ignore").splitlines():
         parts = raw_line.strip().split()
         if len(parts) < 5:
             continue
-        raw_cls = parts[0].strip().lower()
-        if raw_cls not in CODE_TO_CLASS_IDX:
-            continue
+        raw_cls = parts[0].strip()
+        if raw_cls.isdigit():
+            if raw_cls not in num_map:
+                continue
+            cid = num_map[raw_cls]
+        else:
+            cid = _normalize_class_name(raw_cls)
+            if cid is None:
+                continue
         cx, cy, bw, bh = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
         if bw <= 0.002 or bh <= 0.002 or cx < 0.0 or cx > 1.0 or cy < 0.0 or cy > 1.0:
             continue
         boxes.append((max(0.0, min(1.0, cx)), max(0.0, min(1.0, cy)), min(1.0, bw), min(1.0, bh)))
-        labels.append(CODE_TO_CLASS_IDX[raw_cls])
+        labels.append(cid)
     return boxes, labels
 
 
@@ -136,7 +325,7 @@ def _resolve_annotation_for_image(img_path: Path) -> tuple[Path | None, str]:
     parent = img_path.parent
     # Standard Pascal VOC RDD2022: .../images/<name>.jpg -> .../annotations/xmls/<name>.xml
     for up in (parent.parent, parent):
-        for xml_dir in (up / "annotations" / "xmls", up / "Annotations", up / "annotations"):
+        for xml_dir in (up / "annotations" / "xmls", up / "Annotations", up / "annotations", up / "xmls"):
             cand = xml_dir / f"{stem}.xml"
             if cand.is_file():
                 return cand, "voc_xml"
@@ -144,12 +333,18 @@ def _resolve_annotation_for_image(img_path: Path) -> tuple[Path | None, str]:
     # Standard YOLO RDD2022: .../images/.../<name>.jpg -> .../labels/.../<name>.txt
     parts = list(img_path.parts)
     for idx in range(len(parts) - 1, -1, -1):
-        if parts[idx].lower() == "images":
-            lbl_parts = parts[:idx] + ["labels"] + parts[idx + 1 :]
-            cand = Path(*lbl_parts).with_suffix(".txt")
-            if cand.is_file():
-                return cand, "yolo_txt"
+        if parts[idx].lower() in ("images", "image", "jpegimages", "img"):
+            for lbl_seg in ("labels", "label"):
+                lbl_parts = parts[:idx] + [lbl_seg] + parts[idx + 1 :]
+                cand = Path(*lbl_parts).with_suffix(".txt")
+                if cand.is_file():
+                    return cand, "yolo_txt"
             break
+
+    sibling_labels = parent.parent / "labels" / f"{stem}.txt"
+    if sibling_labels.is_file():
+        return sibling_labels, "yolo_txt"
+
     same_dir_txt = img_path.with_suffix(".txt")
     if same_dir_txt.is_file():
         return same_dir_txt, "yolo_txt"
@@ -159,6 +354,7 @@ def _resolve_annotation_for_image(img_path: Path) -> tuple[Path | None, str]:
 def discover_rdd2022_samples(
     data_dir: Path,
     countries: list[str] | None = None,
+    yolo_schema: str = "auto",
 ) -> tuple[dict[str, list[DetectionSample]], dict[str, Any]]:
     """Discover labeled RDD2022 images and return deterministic train/val/test splits + audit summary."""
     allowed_countries = {c.strip().lower() for c in countries} if countries else None
@@ -170,21 +366,49 @@ def discover_rdd2022_samples(
         and "annotations" not in [part.lower() for part in p.parts]
     )
 
-    labeled: list[DetectionSample] = []
+    total_images_seen = len(all_images)
+    skipped_by_country = 0
     skipped_unlabeled = 0
-    country_counts: Counter[str] = Counter()
-    class_counts: Counter[str] = Counter()
-    ann_formats: Counter[str] = Counter()
+    detected_countries_all: Counter[str] = Counter()
+    sample_paths: list[str] = []
+
+    candidates: list[tuple[Path, str, Path, str]] = []
+    yolo_txt_paths: list[Path] = []
 
     for img_path in all_images:
+        if len(sample_paths) < 5:
+            try:
+                sample_paths.append(str(img_path.relative_to(data_dir)))
+            except ValueError:
+                sample_paths.append(str(img_path))
         country = _detect_country(img_path)
+        detected_countries_all[country] += 1
         if allowed_countries and country.lower() not in allowed_countries:
+            skipped_by_country += 1
             continue
         ann_path, fmt = _resolve_annotation_for_image(img_path)
         if ann_path is None:
             skipped_unlabeled += 1
             continue
+        candidates.append((img_path, country, ann_path, fmt))
+        if fmt == "yolo_txt":
+            yolo_txt_paths.append(ann_path)
 
+    yolo_numeric_map: dict[str, int] = {}
+    yolo_map_source = "not_applicable"
+    if yolo_txt_paths:
+        yolo_numeric_map, yolo_map_source = _resolve_yolo_numeric_map(
+            data_dir=data_dir,
+            yolo_txt_paths=yolo_txt_paths,
+            yolo_schema=yolo_schema,
+        )
+
+    labeled: list[DetectionSample] = []
+    country_counts: Counter[str] = Counter()
+    class_counts: Counter[str] = Counter()
+    ann_formats: Counter[str] = Counter()
+
+    for img_path, country, ann_path, fmt in candidates:
         ann_formats[fmt] += 1
         if fmt == "voc_xml":
             try:
@@ -194,7 +418,7 @@ def discover_rdd2022_samples(
                 continue
             boxes, labels = _parse_voc_xml(ann_path, w, h)
         else:
-            boxes, labels = _parse_yolo_txt(ann_path)
+            boxes, labels = _parse_yolo_txt(ann_path, numeric_class_map=yolo_numeric_map)
 
         sample = DetectionSample(
             image_path=img_path,
@@ -209,7 +433,13 @@ def discover_rdd2022_samples(
             class_counts[RDD2022_CLASSES[cid]] += 1
 
     if not labeled:
-        raise RuntimeError(f"No labeled RDD2022 images found under {data_dir}")
+        raise RuntimeError(
+            "No labeled RDD2022 images found under "
+            f"{data_dir}. Diagnostics: total_images_seen={total_images_seen}, "
+            f"skipped_by_country={skipped_by_country}, skipped_unlabeled={skipped_unlabeled}, "
+            f"requested_countries={countries}, detected_countries_all={dict(detected_countries_all)}, "
+            f"sample_paths={sample_paths}"
+        )
 
     # Deterministic 80/10/10 split stratified cleanly via stable hash when explicit val+test are absent
     explicit_by_split: dict[str, list[DetectionSample]] = defaultdict(list)
@@ -247,10 +477,13 @@ def discover_rdd2022_samples(
         "split_mode": split_mode,
         "total_labeled_images": len(labeled),
         "skipped_unlabeled_test_images": skipped_unlabeled,
+        "skipped_by_country": skipped_by_country,
         "split_counts": {k: len(v) for k, v in splits.items()},
         "country_counts": dict(sorted(country_counts.items())),
         "class_box_counts": dict(sorted(class_counts.items())),
         "annotation_formats": dict(ann_formats),
+        "yolo_class_map_source": yolo_map_source,
+        "yolo_numeric_map": yolo_numeric_map,
         "classes": RDD2022_CLASSES,
     }
     return splits, audit
@@ -351,10 +584,11 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--countries", nargs="*", default=None)
+    parser.add_argument("--yolo-schema", choices=["auto", "4class", "5class"], default="auto")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    splits, audit = discover_rdd2022_samples(args.data_dir, countries=args.countries)
+    splits, audit = discover_rdd2022_samples(args.data_dir, countries=args.countries, yolo_schema=args.yolo_schema)
     (args.out_dir / "audit_report.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
 
     manifest = {
