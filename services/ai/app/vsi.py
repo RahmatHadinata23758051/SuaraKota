@@ -464,6 +464,21 @@ def _box_iou_xyxy(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) ->
     return float(inter) / float(area_a + area_b - inter)
 
 
+def _box_containment(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return float(inter) / float(min(area_a, area_b))
+
+
 def extract_detection_objects(
     logits_qc: np.ndarray,
     boxes_q4: np.ndarray,
@@ -472,7 +487,8 @@ def extract_detection_objects(
     orig_w: int,
     orig_h: int,
     conf_threshold: float = 0.35,
-    iou_threshold: float = 0.50,
+    iou_threshold: float = 0.38,
+    containment_threshold: float = 0.65,
     max_detections: int = 30,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Decode RT-DETR style `[Q, C]` logits + `[Q, 4]` cxcywh boxes into ROI-filtered objects."""
@@ -535,7 +551,10 @@ def extract_detection_objects(
     for cand in candidates:
         suppressed = False
         for prev in kept:
-            if prev["class"] == cand["class"] and _box_iou_xyxy(prev["_box"], cand["_box"]) > iou_threshold:
+            if prev["class"] == cand["class"] and (
+                _box_iou_xyxy(prev["_box"], cand["_box"]) > iou_threshold
+                or _box_containment(prev["_box"], cand["_box"]) > containment_threshold
+            ):
                 suppressed = True
                 break
         if not suppressed:
@@ -626,6 +645,21 @@ def _box_iou_xyxy(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) ->
     return float(inter) / float(area_a + area_b - inter)
 
 
+def _box_containment(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ix1 = max(a[0], b[0])
+    iy1 = max(a[1], b[1])
+    ix2 = min(a[2], b[2])
+    iy2 = min(a[3], b[3])
+    iw = max(0, ix2 - ix1)
+    ih = max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return float(inter) / float(min(area_a, area_b))
+
+
 def extract_detection_objects(
     logits_qc: np.ndarray,
     boxes_q4: np.ndarray,
@@ -634,7 +668,8 @@ def extract_detection_objects(
     orig_w: int,
     orig_h: int,
     conf_threshold: float = 0.35,
-    iou_threshold: float = 0.50,
+    iou_threshold: float = 0.38,
+    containment_threshold: float = 0.65,
     max_detections: int = 30,
 ) -> tuple[list[dict[str, Any]], int, int]:
     """Decode RT-DETR style `[Q, C]` logits + `[Q, 4]` cxcywh boxes into ROI-filtered objects."""
@@ -697,7 +732,10 @@ def extract_detection_objects(
     for cand in candidates:
         suppressed = False
         for prev in kept:
-            if prev["class"] == cand["class"] and _box_iou_xyxy(prev["_box"], cand["_box"]) > iou_threshold:
+            if prev["class"] == cand["class"] and (
+                _box_iou_xyxy(prev["_box"], cand["_box"]) > iou_threshold
+                or _box_containment(prev["_box"], cand["_box"]) > containment_threshold
+            ):
                 suppressed = True
                 break
         if not suppressed:

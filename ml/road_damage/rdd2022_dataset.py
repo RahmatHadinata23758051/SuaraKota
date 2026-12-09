@@ -671,6 +671,37 @@ def _load_extra_yolo_schema(extra_dir: Path) -> tuple[dict[str, int], set[str], 
         if mapping:
             return mapping, ambiguous_ids, f"metadata:{txt_path.name}"
 
+    observed_ids: set[str] = set()
+    scanned = 0
+    for txt_path in sorted(extra_dir.rglob("*.txt")):
+        if txt_path.name.lower() in ("classes.txt", "names.txt"):
+            continue
+        if scanned >= 500:
+            break
+        try:
+            raw_lines = txt_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except Exception:
+            continue
+        has_token = False
+        for ln in raw_lines:
+            parts = ln.strip().split()
+            if len(parts) >= 5 and parts[0].strip().isdigit():
+                observed_ids.add(parts[0].strip())
+                has_token = True
+        if has_token:
+            scanned += 1
+
+    is_lorenzo_3class = (
+        "lorenzo" in str(extra_dir).lower()
+        or (
+            bool(observed_ids)
+            and observed_ids.issubset({"0", "1", "2"})
+            and ("1" in observed_ids or "2" in observed_ids)
+        )
+    )
+    if is_lorenzo_3class:
+        return {"0": 3}, {"1"}, "auto_detected_3class_pothole_crack_manhole"
+
     return {"0": 3}, set(), "default_single_class_pothole"
 
 
@@ -692,6 +723,7 @@ def discover_extra_pothole_samples(
     labeled: list[DetectionSample] = []
     skipped_unlabeled = 0
     skipped_ambiguous_crack = 0
+    skipped_degenerate_boxes = 0
     hard_negative_images = 0
     class_counts: Counter[str] = Counter()
     ann_formats: Counter[str] = Counter()
@@ -728,6 +760,14 @@ def discover_extra_pothole_samples(
                 skipped_ambiguous_crack += 1
                 continue
             boxes, labels = _parse_yolo_txt(ann_path, numeric_class_map=yolo_map)
+
+        if boxes:
+            filtered = [(b, l) for b, l in zip(boxes, labels) if (b[2] * b[3]) <= 0.75]
+            if not filtered:
+                skipped_degenerate_boxes += 1
+                continue
+            boxes = [b for b, _ in filtered]
+            labels = [l for _, l in filtered]
 
         ann_formats[fmt] += 1
         if not boxes:
@@ -784,6 +824,7 @@ def discover_extra_pothole_samples(
         "total_images": len(labeled),
         "hard_negative_images": hard_negative_images,
         "skipped_ambiguous_crack": skipped_ambiguous_crack,
+        "skipped_degenerate_boxes": skipped_degenerate_boxes,
         "skipped_unlabeled": skipped_unlabeled,
         "split_counts": {k: len(v) for k, v in splits.items()},
         "class_box_counts": dict(sorted(class_counts.items())),

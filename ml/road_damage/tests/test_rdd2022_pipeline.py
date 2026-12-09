@@ -246,3 +246,27 @@ def test_stage2_extra_pothole_discovery_and_mixed_replay_splits(tmp_path: Path) 
     assert len(mixed["test_rdd"]) == 2
     assert len(mixed["val_extra"]) == len(andrew_splits["val"]) + len(lorenzo_splits["val"])
     assert set(mixed_audit["mixed_train_class_box_counts"].keys()) == set(RDD2022_CLASSES)
+
+
+def test_stage2_lorenzo_without_yaml_skips_cracks_and_keeps_manhole_hard_negatives(tmp_path: Path) -> None:
+    lorenzo_dir = tmp_path / "lorenzo_road"
+    records = [
+        ("train", "p_only.jpg", "0 0.50 0.65 0.24 0.20\n"),
+        ("train", "crack_only.jpg", "1 0.50 0.55 0.25 0.12\n"),
+        ("train", "manhole_only.jpg", "2 0.50 0.62 0.16 0.14\n"),
+        ("train", "p_and_crack.jpg", "0 0.50 0.65 0.20 0.18\n1 0.30 0.55 0.15 0.12\n"),
+        ("val", "p_and_manhole.jpg", "0 0.45 0.60 0.20 0.18\n2 0.70 0.65 0.14 0.14\n"),
+    ]
+    for sp_name, fname, lbl in records:
+        img_p = lorenzo_dir / sp_name / "images" / fname
+        lbl_p = lorenzo_dir / sp_name / "labels" / Path(fname).with_suffix(".txt")
+        _make_img(img_p)
+        lbl_p.parent.mkdir(parents=True, exist_ok=True)
+        lbl_p.write_text(lbl, encoding="utf-8")
+
+    splits, audit = discover_extra_pothole_samples(lorenzo_dir)
+    assert audit["yolo_schema_source"] == "auto_detected_3class_pothole_crack_manhole"
+    assert audit["skipped_ambiguous_crack"] == 2
+    assert audit["hard_negative_images"] == 1
+    assert audit["class_box_counts"] == {"pothole": 2}
+    assert sum(len(splits[k]) for k in ("train", "val", "test")) >= 3

@@ -178,3 +178,38 @@ def test_road_detection_onnx_e2e_and_annotate(tmp_path: Path) -> None:
     ann_bytes, out_w, out_h = render_annotated_image(raw_bytes, res["objects"])
     assert ann_bytes.startswith(b"\xff\xd8")
     assert (out_w, out_h) == (480, 360)
+
+
+def test_extract_detection_objects_suppresses_moderate_overlap_and_nested_boxes() -> None:
+    roi = np.ones((128, 128), dtype=bool)
+    labels = ["longitudinal_crack", "transverse_crack", "alligator_crack", "pothole"]
+    logits = np.array(
+        [
+            [-4.0, -4.0, -4.0, 2.2],  # highest conf pothole [0.25..0.55, 0.45..0.75]
+            [-4.0, -4.0, -4.0, 1.8],  # shifted overlapping duplicate (IoU ~0.44 -> suppressed at 0.38)
+            [-4.0, -4.0, -4.0, 1.4],  # small nested box inside query 0 (containment=1.0 -> suppressed)
+            [-4.0, -4.0, -4.0, 1.1],  # separate distant pothole on right [0.75..0.95, 0.55..0.75] -> kept
+        ],
+        dtype=np.float32,
+    )
+    boxes = np.array(
+        [
+            [0.40, 0.60, 0.30, 0.30],
+            [0.50, 0.60, 0.30, 0.30],
+            [0.40, 0.60, 0.14, 0.14],
+            [0.85, 0.65, 0.18, 0.20],
+        ],
+        dtype=np.float32,
+    )
+    objects, _, _ = extract_detection_objects(
+        logits_qc=logits,
+        boxes_q4=boxes,
+        roi_mask=roi,
+        labels=labels,
+        orig_w=640,
+        orig_h=480,
+        conf_threshold=0.35,
+    )
+    assert len(objects) == 2
+    assert objects[0]["confidence"] > objects[1]["confidence"]
+    assert objects[1]["bbox_xyxy"][0] >= 480
