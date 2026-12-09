@@ -10,6 +10,7 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from parity_utils import compute_detection_parity  # noqa: E402
 from rdd2022_dataset import RDD2022_CLASSES, Rdd2022DetectionDataset, discover_rdd2022_samples  # noqa: E402
 
 
@@ -133,3 +134,37 @@ names:
         "pothole": 2,
     }
     assert len(splits_yaml["train"]) == 2
+
+
+def test_detection_parity_handles_query_permutation_and_catches_drift() -> None:
+    import numpy as np
+
+    rng = np.random.default_rng(7)
+    pt_logits = np.full((300, 4), -6.0, dtype=np.float32)
+    pt_boxes = np.full((300, 4), 0.1, dtype=np.float32)
+
+    # 3 confident detections on specific query slots
+    pt_logits[5] = [-4.0, -4.0, -4.0, 2.2]   # pothole
+    pt_boxes[5] = [0.50, 0.65, 0.22, 0.18]
+    pt_logits[42] = [-4.0, -4.0, 1.8, -4.0]  # alligator_crack
+    pt_boxes[42] = [0.30, 0.72, 0.28, 0.20]
+    pt_logits[199] = [1.5, -4.0, -4.0, -4.0]  # longitudinal_crack
+    pt_boxes[199] = [0.75, 0.55, 0.12, 0.30]
+
+    # Swap query slots (simulates RT-DETR encoder topk permutation) + tiny jitter
+    perm = rng.permutation(300)
+    ort_logits = pt_logits[perm] + rng.normal(0.0, 1e-4, size=pt_logits.shape).astype(np.float32)
+    ort_boxes = pt_boxes[perm] + rng.normal(0.0, 2e-4, size=pt_boxes.shape).astype(np.float32)
+
+    permuted_res = compute_detection_parity([(pt_logits, pt_boxes)], [(ort_logits, ort_boxes)], conf_thr=0.35)
+    assert permuted_res["raw_max_boxes_abs_diff"] > 0.2
+    assert permuted_res["pt_total_detections"] == 3
+    assert permuted_res["ort_total_detections"] == 3
+    assert permuted_res["detection_f1"] == 1.0
+    assert permuted_res["mean_matched_iou"] > 0.99
+    assert permuted_res["max_matched_score_diff"] < 1e-3
+
+    # Corrupt all predicted boxes by shifting +0.35 -> parity must reject
+    broken_boxes = np.clip(ort_boxes + 0.35, 0.0, 1.0)
+    corrupted_res = compute_detection_parity([(pt_logits, pt_boxes)], [(ort_logits, broken_boxes)], conf_thr=0.35)
+    assert corrupted_res["detection_f1"] == 0.0

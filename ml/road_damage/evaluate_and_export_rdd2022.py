@@ -21,6 +21,12 @@ from rdd2022_dataset import (
     collate_rtdetr,
     discover_rdd2022_samples,
 )
+from parity_utils import (
+    compute_detection_parity,
+    cxcywh_to_xyxy,
+    decode_rtdetr_outputs,
+    evaluate_map50_from_arrays,
+)
 from train_rdd2022 import build_rtdetr_model, evaluate_map50
 
 
@@ -51,47 +57,150 @@ def export_and_verify_parity(
     img_size: int,
     onnx_path: Path,
     parity_samples: int,
+    conf_threshold: float = 0.35,
+    map_subset_size: int = 64,
+    parity_report_path: Path | None = None,
 ) -> dict[str, Any]:
     wrapper = RtDetrOnnxWrapper(model_cpu).eval()
     dummy = torch.randn(1, 3, img_size, img_size, dtype=torch.float32)
 
-    torch.onnx.export(
-        wrapper,
-        dummy,
-        str(onnx_path),
-        export_params=True,
-        opset_version=17,
-        do_constant_folding=True,
-        input_names=["pixel_values"],
-        output_names=["logits", "pred_boxes"],
-        dynamo=False,
-    )
-    onnx_model = onnx.load(str(onnx_path))
-    onnx.checker.check_model(onnx_model)
+    def _run_export(exporter_mode: str) -> int:
+        if exporter_mode == "legacy_opset17":
+            opset = 17
+            torch.onnx.export(
+                wrapper,
+                dummy,
+                str(onnx_path),
+                export_params=True,
+                opset_version=opset,
+                do_constant_folding=True,
+                input_names=["pixel_values"],
+                output_names=["logits", "pred_boxes"],
+                dynamo=False,
+            )
+            return opset
 
-    sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
-    max_logit_diff = 0.0
-    max_box_diff = 0.0
+        opset = 18
+        try:
+            torch.onnx.export(
+                wrapper,
+                dummy,
+                str(onnx_path),
+                export_params=True,
+                opset_version=opset,
+                do_constant_folding=True,
+                input_names=["pixel_values"],
+                output_names=["logits", "pred_boxes"],
+                dynamo=True,
+                external_data=False,
+            )
+        except TypeError:
+            torch.onnx.export(
+                wrapper,
+                dummy,
+                str(onnx_path),
+                export_params=True,
+                opset_version=opset,
+                input_names=["pixel_values"],
+                output_names=["logits", "pred_boxes"],
+                dynamo=True,
+            )
+        # Ensure ONNX weights are self-contained inside model.onnx
+        loaded = onnx.load(str(onnx_path), load_external_data=True)
+        onnx.save_model(loaded, str(onnx_path), save_as_external_data=False)
+        return opset
 
-    sample_count = min(max(1, parity_samples), len(test_ds))
-    for idx in range(sample_count):
-        pixel_values, _ = test_ds[idx]
-        x = pixel_values.unsqueeze(0)
-        pt_logits, pt_boxes = wrapper(x)
-        ort_logits, ort_boxes = sess.run(["logits", "pred_boxes"], {"pixel_values": x.numpy()})
-        max_logit_diff = max(max_logit_diff, float(np.abs(pt_logits.numpy() - ort_logits).max()))
-        max_box_diff = max(max_box_diff, float(np.abs(pt_boxes.numpy() - ort_boxes).max()))
+    def _verify_onnx(exporter_mode: str, opset_version: int) -> dict[str, Any]:
+        onnx_model = onnx.load(str(onnx_path))
+        onnx.checker.check_model(onnx_model)
 
-    report = {
-        "opset_version": 17,
-        "provider": "CPUExecutionProvider",
-        "samples_checked": sample_count,
-        "max_logits_abs_diff": round(float(max_logit_diff), 6),
-        "max_boxes_abs_diff": round(float(max_box_diff), 6),
-        "parity_passed": bool(max_logit_diff < 5e-2 and max_box_diff < 5e-3),
-    }
-    if not report["parity_passed"]:
-        raise RuntimeError(f"ONNX parity check failed: {report}")
+        sess = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+        sample_count = min(max(16, parity_samples), len(test_ds))
+        subset_count = min(max(sample_count, map_subset_size), len(test_ds))
+
+        pt_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+        ort_pairs: list[tuple[np.ndarray, np.ndarray]] = []
+        pt_preds_map: dict[int, list[tuple[int, float, np.ndarray]]] = {}
+        ort_preds_map: dict[int, list[tuple[int, float, np.ndarray]]] = {}
+        gts_by_img: dict[int, list[tuple[int, np.ndarray]]] = {}
+
+        for idx in range(subset_count):
+            pixel_values, tgt = test_ds[idx]
+            x = pixel_values.unsqueeze(0)
+            pt_logits, pt_boxes = wrapper(x)
+            ort_logits, ort_boxes = sess.run(["logits", "pred_boxes"], {"pixel_values": x.numpy()})
+
+            pt_l = pt_logits[0].numpy()
+            pt_b = pt_boxes[0].numpy()
+            ort_l = ort_logits[0]
+            ort_b = ort_boxes[0]
+
+            if idx < sample_count:
+                pt_pairs.append((pt_l, pt_b))
+                ort_pairs.append((ort_l, ort_b))
+
+            pt_preds_map[idx] = decode_rtdetr_outputs(pt_l, pt_b, conf_thr=0.25, iou_thr=0.50)
+            ort_preds_map[idx] = decode_rtdetr_outputs(ort_l, ort_b, conf_thr=0.25, iou_thr=0.50)
+
+            gt_cls = tgt["class_labels"].numpy().tolist()
+            gt_xyxy = cxcywh_to_xyxy(tgt["boxes"].numpy())
+            gts_by_img[idx] = [(int(c), box) for c, box in zip(gt_cls, gt_xyxy)]
+
+        det_parity = compute_detection_parity(
+            pt_pairs=pt_pairs,
+            ort_pairs=ort_pairs,
+            conf_thr=conf_threshold,
+            iou_match_thr=0.50,
+        )
+        pt_subset_map50 = evaluate_map50_from_arrays(pt_preds_map, gts_by_img, num_classes=len(RDD2022_CLASSES))
+        ort_subset_map50 = evaluate_map50_from_arrays(ort_preds_map, gts_by_img, num_classes=len(RDD2022_CLASSES))
+        map50_abs_diff = round(abs(pt_subset_map50 - ort_subset_map50), 6)
+
+        raw_parity_ok = bool(
+            det_parity["raw_max_logits_abs_diff"] < 5e-2
+            and det_parity["raw_max_boxes_abs_diff"] < 5e-3
+        )
+        detection_parity_ok = bool(
+            det_parity["detection_f1"] >= 0.95
+            and det_parity["mean_matched_iou"] >= 0.97
+            and det_parity["max_matched_score_diff"] <= 0.03
+            and map50_abs_diff <= 0.015
+        )
+        parity_passed = bool(raw_parity_ok or detection_parity_ok)
+
+        return {
+            "exporter_mode": exporter_mode,
+            "opset_version": opset_version,
+            "provider": "CPUExecutionProvider",
+            "samples_checked": sample_count,
+            "map_subset_samples_checked": subset_count,
+            "max_logits_abs_diff": det_parity["raw_max_logits_abs_diff"],
+            "max_boxes_abs_diff": det_parity["raw_max_boxes_abs_diff"],
+            **det_parity,
+            "pt_subset_map50": pt_subset_map50,
+            "ort_subset_map50": ort_subset_map50,
+            "map50_abs_diff": map50_abs_diff,
+            "raw_parity_ok": raw_parity_ok,
+            "detection_parity_ok": detection_parity_ok,
+            "parity_passed": parity_passed,
+        }
+
+    report: dict[str, Any] = {}
+    errors: list[str] = []
+    for mode in ("legacy_opset17", "dynamo_opset18"):
+        try:
+            opset_ver = _run_export(mode)
+            report = _verify_onnx(mode, opset_ver)
+            if report["parity_passed"]:
+                break
+        except Exception as exc:
+            errors.append(f"{mode}: {exc}")
+
+    if parity_report_path is not None and report:
+        parity_report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    if not report or not report.get("parity_passed", False):
+        raise RuntimeError(f"ONNX parity check failed: report={report or errors}")
     return report
 
 
@@ -124,19 +233,23 @@ def main() -> None:
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model = build_rtdetr_model(pretrained_id)
+    model = build_rtdetr_model(pretrained_id, attn_implementation="eager")
     model.load_state_dict(ckpt["model_state"])
     model.to(device)
     test_metrics = evaluate_map50(model, test_loader, device=device, conf_thr=args.conf_threshold)
+    (args.output_dir / "eval_metrics.json").write_text(json.dumps(test_metrics, indent=2), encoding="utf-8")
 
     model_cpu = model.cpu().eval()
     onnx_path = args.output_dir / "model.onnx"
+    parity_report_path = args.output_dir / "parity_report.json"
     parity_report = export_and_verify_parity(
         model_cpu=model_cpu,
         test_ds=test_ds,
         img_size=img_size,
         onnx_path=onnx_path,
         parity_samples=args.parity_samples,
+        conf_threshold=args.conf_threshold,
+        parity_report_path=parity_report_path,
     )
 
     digest = sha256_file(onnx_path)

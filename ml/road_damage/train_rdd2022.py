@@ -174,17 +174,25 @@ def evaluate_map50(
     }
 
 
-def build_rtdetr_model(pretrained_id: str) -> RTDetrForObjectDetection:
+def build_rtdetr_model(
+    pretrained_id: str,
+    attn_implementation: str | None = None,
+) -> RTDetrForObjectDetection:
     id2label = {idx: name for idx, name in enumerate(RDD2022_CLASSES)}
     label2id = {name: idx for idx, name in enumerate(RDD2022_CLASSES)}
+    kwargs: dict[str, Any] = {
+        "num_labels": len(RDD2022_CLASSES),
+        "id2label": id2label,
+        "label2id": label2id,
+        "ignore_mismatched_sizes": True,
+    }
+    if attn_implementation is not None:
+        kwargs["attn_implementation"] = attn_implementation
     try:
-        return RTDetrForObjectDetection.from_pretrained(
-            pretrained_id,
-            num_labels=len(RDD2022_CLASSES),
-            id2label=id2label,
-            label2id=label2id,
-            ignore_mismatched_sizes=True,
-        )
+        return RTDetrForObjectDetection.from_pretrained(pretrained_id, **kwargs)
+    except TypeError:
+        kwargs.pop("attn_implementation", None)
+        return RTDetrForObjectDetection.from_pretrained(pretrained_id, **kwargs)
     except Exception:
         cfg = RTDetrConfig(
             num_labels=len(RDD2022_CLASSES),
