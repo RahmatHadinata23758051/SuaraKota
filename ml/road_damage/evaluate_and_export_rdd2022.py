@@ -19,6 +19,7 @@ from rdd2022_dataset import (
     RDD2022_CLASSES,
     Rdd2022DetectionDataset,
     collate_rtdetr,
+    discover_extra_pothole_samples,
     discover_rdd2022_samples,
 )
 from parity_utils import (
@@ -210,6 +211,8 @@ def main() -> None:
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--model-version", type=str, default="road-rdd2022-v1")
+    parser.add_argument("--dataset-id", type=str, default="rdd2022_v1")
+    parser.add_argument("--extra-pothole-dirs", nargs="*", type=Path, default=None)
     parser.add_argument("--countries", nargs="*", default=None)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--conf-threshold", type=float, default=0.35)
@@ -232,19 +235,55 @@ def main() -> None:
         collate_fn=collate_rtdetr,
     )
 
+    extra_test_samples = []
+    extra_sources_meta: list[str] = []
+    if args.extra_pothole_dirs:
+        for edir in args.extra_pothole_dirs:
+            esp, eaud = discover_extra_pothole_samples(edir)
+            extra_test_samples.extend(esp["test"])
+            extra_sources_meta.append(str(eaud["source"]))
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = build_rtdetr_model(pretrained_id, attn_implementation="eager")
     model.load_state_dict(ckpt["model_state"])
     model.to(device)
     test_metrics = evaluate_map50(model, test_loader, device=device, conf_thr=args.conf_threshold)
-    (args.output_dir / "eval_metrics.json").write_text(json.dumps(test_metrics, indent=2), encoding="utf-8")
+
+    extra_test_metrics: dict[str, Any] | None = None
+    if extra_test_samples:
+        extra_test_ds = Rdd2022DetectionDataset(extra_test_samples, img_size=img_size, augment=False)
+        extra_test_loader = DataLoader(
+            extra_test_ds,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=0,
+            collate_fn=collate_rtdetr,
+        )
+        extra_test_metrics = evaluate_map50(
+            model,
+            extra_test_loader,
+            device=device,
+            conf_thr=args.conf_threshold,
+        )
+        parity_ds = Rdd2022DetectionDataset(
+            splits["test"][:32] + extra_test_samples[:32],
+            img_size=img_size,
+            augment=False,
+        )
+    else:
+        parity_ds = test_ds
+
+    eval_payload: dict[str, Any] = dict(test_metrics)
+    if extra_test_metrics is not None:
+        eval_payload["closeup_pothole_test"] = extra_test_metrics
+    (args.output_dir / "eval_metrics.json").write_text(json.dumps(eval_payload, indent=2), encoding="utf-8")
 
     model_cpu = model.cpu().eval()
     onnx_path = args.output_dir / "model.onnx"
     parity_report_path = args.output_dir / "parity_report.json"
     parity_report = export_and_verify_parity(
         model_cpu=model_cpu,
-        test_ds=test_ds,
+        test_ds=parity_ds,
         img_size=img_size,
         onnx_path=onnx_path,
         parity_samples=args.parity_samples,
@@ -253,6 +292,31 @@ def main() -> None:
     )
 
     digest = sha256_file(onnx_path)
+    lineage: dict[str, Any] = {
+        "id": args.dataset_id,
+        "source_url": "https://www.kaggle.com/api/v1/datasets/download/aliabdelmenam/rdd-2022",
+        "countries": countries or "ALL",
+        "dataset_license": "CC BY 4.0",
+        "commercial_eligibility": True,
+    }
+    if extra_sources_meta:
+        lineage["extra_sources"] = [
+            {"name": s, "license": "DbCL v1.0 / MIT"} for s in extra_sources_meta
+        ]
+
+    training_summary: dict[str, Any] = {
+        "best_epoch": int(ckpt.get("epoch", 0)),
+        "test_map50": test_metrics["map50"],
+        "per_class_ap50": test_metrics["per_class_ap50"],
+        "onnx_parity_max_logits_diff": parity_report["max_logits_abs_diff"],
+        "onnx_parity_max_boxes_diff": parity_report["max_boxes_abs_diff"],
+    }
+    if extra_test_metrics is not None:
+        training_summary["rdd_test_map50"] = test_metrics["map50"]
+        training_summary["closeup_pothole_test_ap50"] = extra_test_metrics["per_class_ap50"].get(
+            "pothole", extra_test_metrics["map50"]
+        )
+
     metadata = {
         "schema_version": "1.0",
         "category": "road_damage",
@@ -278,27 +342,15 @@ def main() -> None:
             "transformers": "Apache-2.0",
             "onnxruntime": "MIT",
         },
-        "dataset_lineage": {
-            "id": "rdd2022_v1",
-            "source_url": "https://www.kaggle.com/api/v1/datasets/download/aliabdelmenam/rdd-2022",
-            "countries": countries or "ALL",
-            "dataset_license": "CC BY 4.0",
-            "commercial_eligibility": True,
-        },
-        "training_metrics_summary": {
-            "best_epoch": int(ckpt.get("epoch", 0)),
-            "test_map50": test_metrics["map50"],
-            "per_class_ap50": test_metrics["per_class_ap50"],
-            "onnx_parity_max_logits_diff": parity_report["max_logits_abs_diff"],
-            "onnx_parity_max_boxes_diff": parity_report["max_boxes_abs_diff"],
-        },
+        "dataset_lineage": lineage,
+        "training_metrics_summary": training_summary,
         "exported_at_utc": datetime.now(timezone.utc).isoformat(),
     }
 
     (args.output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    (args.output_dir / "eval_metrics.json").write_text(json.dumps(test_metrics, indent=2), encoding="utf-8")
+    (args.output_dir / "eval_metrics.json").write_text(json.dumps(eval_payload, indent=2), encoding="utf-8")
     (args.output_dir / "parity_report.json").write_text(json.dumps(parity_report, indent=2), encoding="utf-8")
-    print(json.dumps({"metadata": metadata, "eval_metrics": test_metrics, "parity": parity_report}, indent=2))
+    print(json.dumps({"metadata": metadata, "eval_metrics": eval_payload, "parity": parity_report}, indent=2))
 
 
 if __name__ == "__main__":

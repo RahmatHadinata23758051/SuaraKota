@@ -11,7 +11,13 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from parity_utils import compute_detection_parity  # noqa: E402
-from rdd2022_dataset import RDD2022_CLASSES, Rdd2022DetectionDataset, discover_rdd2022_samples  # noqa: E402
+from rdd2022_dataset import (  # noqa: E402
+    RDD2022_CLASSES,
+    Rdd2022DetectionDataset,
+    build_stage2_mixed_splits,
+    discover_extra_pothole_samples,
+    discover_rdd2022_samples,
+)
 
 
 def _make_img(path: Path, size: tuple[int, int] = (320, 240)) -> None:
@@ -168,3 +174,75 @@ def test_detection_parity_handles_query_permutation_and_catches_drift() -> None:
     broken_boxes = np.clip(ort_boxes + 0.35, 0.0, 1.0)
     corrupted_res = compute_detection_parity([(pt_logits, pt_boxes)], [(ort_logits, broken_boxes)], conf_thr=0.35)
     assert corrupted_res["detection_f1"] == 0.0
+
+
+def test_stage2_extra_pothole_discovery_and_mixed_replay_splits(tmp_path: Path) -> None:
+    # 1. Synthetic RDD2022 (8 train across 4 classes + 2 val + 2 test)
+    rdd_dir = tmp_path / "rdd2022"
+    for idx in range(12):
+        split = "train" if idx < 8 else ("val" if idx < 10 else "test")
+        cls_id = [0, 1, 2, 4][idx % 4]  # Kaggle 5-class IDs
+        img_p = rdd_dir / split / "images" / f"India_{idx:04d}.jpg"
+        lbl_p = rdd_dir / split / "labels" / f"India_{idx:04d}.txt"
+        _make_img(img_p)
+        lbl_p.parent.mkdir(parents=True, exist_ok=True)
+        lbl_p.write_text(f"{cls_id} 0.50 0.60 0.20 0.18\n", encoding="utf-8")
+
+    # 2. Synthetic andrewmvd Pascal VOC pothole dataset
+    andrew_dir = tmp_path / "andrewmvd"
+    for idx in range(5):
+        img_p = andrew_dir / "images" / f"potholes{idx}.png"
+        xml_p = andrew_dir / "annotations" / f"potholes{idx}.xml"
+        _make_img(img_p)
+        xml_p.parent.mkdir(parents=True, exist_ok=True)
+        xml_p.write_text(
+            """<annotation>
+  <size><width>320</width><height>240</height><depth>3</depth></size>
+  <object><name>pothole</name><bndbox><xmin>60</xmin><ymin>90</ymin><xmax>220</xmax><ymax>200</ymax></bndbox></object>
+</annotation>""",
+            encoding="utf-8",
+        )
+
+    # 3. Synthetic lorenzo YOLO dataset: pothole (0), generic crack (1 -> skipped), manhole (2 -> 0-box hard neg)
+    lorenzo_dir = tmp_path / "lorenzo"
+    lorenzo_dir.mkdir(parents=True, exist_ok=True)
+    (lorenzo_dir / "data.yaml").write_text("nc: 3\nnames: ['pothole', 'crack', 'manhole']\n", encoding="utf-8")
+    lorenzo_records = [
+        ("train", "p1.jpg", "0 0.50 0.65 0.24 0.20\n"),
+        ("train", "p2.jpg", "0 0.42 0.60 0.18 0.14\n"),
+        ("train", "manhole_neg.jpg", "2 0.50 0.55 0.15 0.15\n"),
+        ("train", "ambig_crack.jpg", "1 0.50 0.50 0.25 0.10\n"),
+        ("valid", "v1.jpg", "0 0.55 0.62 0.22 0.18\n"),
+    ]
+    for sp_name, fname, lbl in lorenzo_records:
+        img_p = lorenzo_dir / sp_name / "images" / fname
+        lbl_p = lorenzo_dir / sp_name / "labels" / Path(fname).with_suffix(".txt")
+        _make_img(img_p)
+        lbl_p.parent.mkdir(parents=True, exist_ok=True)
+        lbl_p.write_text(lbl, encoding="utf-8")
+
+    rdd_splits, _ = discover_rdd2022_samples(rdd_dir, countries=["India"])
+    andrew_splits, andrew_audit = discover_extra_pothole_samples(andrew_dir)
+    lorenzo_splits, lorenzo_audit = discover_extra_pothole_samples(lorenzo_dir)
+
+    assert andrew_audit["class_box_counts"] == {"pothole": 5}
+    assert lorenzo_audit["hard_negative_images"] == 1
+    assert lorenzo_audit["skipped_ambiguous_crack"] == 1
+    assert lorenzo_audit["class_box_counts"] == {"pothole": 3}
+
+    mixed, mixed_audit = build_stage2_mixed_splits(
+        rdd_splits=rdd_splits,
+        extra_split_list=[andrew_splits, lorenzo_splits],
+        rdd_replay_max=4,
+        extra_oversample=3,
+        seed=42,
+    )
+    assert mixed_audit["rdd_replay_train_images"] == 4
+    assert mixed_audit["extra_oversample"] == 3
+    extra_unique_train = len(andrew_splits["train"]) + len(lorenzo_splits["train"])
+    assert mixed_audit["extra_unique_train_images"] == extra_unique_train
+    assert len(mixed["train"]) == 4 + 3 * extra_unique_train
+    assert len(mixed["val_rdd"]) == 2
+    assert len(mixed["test_rdd"]) == 2
+    assert len(mixed["val_extra"]) == len(andrew_splits["val"]) + len(lorenzo_splits["val"])
+    assert set(mixed_audit["mixed_train_class_box_counts"].keys()) == set(RDD2022_CLASSES)

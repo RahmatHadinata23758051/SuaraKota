@@ -19,7 +19,9 @@ from transformers import RTDetrConfig, RTDetrForObjectDetection
 from rdd2022_dataset import (
     RDD2022_CLASSES,
     Rdd2022DetectionDataset,
+    build_stage2_mixed_splits,
     collate_rtdetr,
+    discover_extra_pothole_samples,
     discover_rdd2022_samples,
 )
 
@@ -85,6 +87,7 @@ def evaluate_map50(
     conf_thr: float = 0.25,
     iou_thr: float = 0.50,
     max_batches: int | None = None,
+    amp: bool = False,
 ) -> dict[str, Any]:
     """Compute pure-NumPy COCO/VOC mAP@0.5 across all 4 RDD2022 classes."""
     model.eval()
@@ -97,9 +100,10 @@ def evaluate_map50(
     for b_idx, (pixel_values, targets) in enumerate(loader):
         if max_batches is not None and b_idx >= max_batches:
             break
-        outputs = model(pixel_values=pixel_values.to(device))
-        logits_b = torch.sigmoid(outputs.logits).cpu().numpy()
-        boxes_b = outputs.pred_boxes.cpu().numpy()
+        with torch.amp.autocast("cuda", enabled=(amp and device.type == "cuda")):
+            outputs = model(pixel_values=pixel_values.to(device, non_blocking=True))
+        logits_b = torch.sigmoid(outputs.logits).float().cpu().numpy()
+        boxes_b = outputs.pred_boxes.float().cpu().numpy()
 
         for i in range(len(targets)):
             img_id = img_counter
@@ -203,10 +207,15 @@ def build_rtdetr_model(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Fine-tune RT-DETR on RDD2022")
+    parser = argparse.ArgumentParser(description="Fine-tune RT-DETR on RDD2022 (+ optional Stage-2 datasets)")
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--pretrained-id", type=str, default="PekingU/rtdetr_r18vd")
+    parser.add_argument("--init-checkpoint", type=Path, default=None)
+    parser.add_argument("--extra-pothole-dirs", nargs="*", type=Path, default=None)
+    parser.add_argument("--extra-oversample", type=int, default=3)
+    parser.add_argument("--rdd-replay-max", type=int, default=0)
+    parser.add_argument("--strong-aug", action="store_true")
     parser.add_argument("--countries", nargs="*", default=None)
     parser.add_argument("--img-size", type=int, default=640)
     parser.add_argument("--epochs", type=int, default=20)
@@ -215,6 +224,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--num-workers", type=int, default=2)
     parser.add_argument("--max-train-samples", type=int, default=0)
+    parser.add_argument("--val-max-batches", type=int, default=0)
     parser.add_argument("--amp", action="store_true")
     parser.add_argument("--checkpoint-copy-dir", type=Path, default=None)
     args = parser.parse_args()
@@ -224,14 +234,48 @@ def main() -> None:
     if args.checkpoint_copy_dir is not None:
         args.checkpoint_copy_dir.mkdir(parents=True, exist_ok=True)
 
-    splits, audit = discover_rdd2022_samples(args.data_dir, countries=args.countries)
-    train_samples = splits["train"]
+    rdd_splits, audit = discover_rdd2022_samples(args.data_dir, countries=args.countries)
+    extra_audits: list[dict[str, Any]] = []
+    mixed_audit: dict[str, Any] | None = None
+
+    if args.extra_pothole_dirs:
+        extra_splits: list[dict[str, Any]] = []
+        for edir in args.extra_pothole_dirs:
+            esp, eaud = discover_extra_pothole_samples(edir)
+            extra_splits.append(esp)
+            extra_audits.append(eaud)
+        mixed, mixed_audit = build_stage2_mixed_splits(
+            rdd_splits=rdd_splits,
+            extra_split_list=extra_splits,
+            rdd_replay_max=args.rdd_replay_max,
+            extra_oversample=args.extra_oversample,
+            seed=args.seed,
+        )
+        train_samples = mixed["train"]
+        val_rdd_samples = mixed["val_rdd"]
+        val_extra_samples = mixed["val_extra"]
+    else:
+        train_samples = rdd_splits["train"]
+        val_rdd_samples = rdd_splits["val"]
+        val_extra_samples = []
+
     if args.max_train_samples > 0 and len(train_samples) > args.max_train_samples:
         train_samples = train_samples[: args.max_train_samples]
 
-    train_ds = Rdd2022DetectionDataset(train_samples, img_size=args.img_size, augment=True)
-    val_ds = Rdd2022DetectionDataset(splits["val"], img_size=args.img_size, augment=False)
+    train_ds = Rdd2022DetectionDataset(
+        train_samples,
+        img_size=args.img_size,
+        augment=True,
+        strong_aug=args.strong_aug,
+    )
+    val_rdd_ds = Rdd2022DetectionDataset(val_rdd_samples, img_size=args.img_size, augment=False)
+    val_extra_ds = (
+        Rdd2022DetectionDataset(val_extra_samples, img_size=args.img_size, augment=False)
+        if val_extra_samples
+        else None
+    )
 
+    persistent = args.num_workers > 0
     train_loader = DataLoader(
         train_ds,
         batch_size=args.batch_size,
@@ -239,18 +283,37 @@ def main() -> None:
         num_workers=args.num_workers,
         collate_fn=collate_rtdetr,
         pin_memory=torch.cuda.is_available(),
+        persistent_workers=persistent,
     )
-    val_loader = DataLoader(
-        val_ds,
+    val_rdd_loader = DataLoader(
+        val_rdd_ds,
         batch_size=args.batch_size,
         shuffle=False,
         num_workers=args.num_workers,
         collate_fn=collate_rtdetr,
         pin_memory=torch.cuda.is_available(),
+        persistent_workers=persistent,
+    )
+    val_extra_loader = (
+        DataLoader(
+            val_extra_ds,
+            batch_size=args.batch_size,
+            shuffle=False,
+            num_workers=args.num_workers,
+            collate_fn=collate_rtdetr,
+            pin_memory=torch.cuda.is_available(),
+            persistent_workers=persistent,
+        )
+        if val_extra_ds is not None
+        else None
     )
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = build_rtdetr_model(args.pretrained_id).to(device)
+    if args.init_checkpoint is not None:
+        init_ckpt = torch.load(args.init_checkpoint, map_location="cpu", weights_only=False)
+        model.load_state_dict(init_ckpt["model_state"])
+        model.to(device)
 
     backbone_params = []
     head_params = []
@@ -272,20 +335,25 @@ def main() -> None:
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, args.epochs))
     scaler = torch.amp.GradScaler("cuda", enabled=(args.amp and device.type == "cuda"))
 
-    best_map50 = -1.0
+    best_score = -1.0
     history: list[dict[str, Any]] = []
     best_path = args.output_dir / "best.pt"
     last_path = args.output_dir / "last.pt"
+    val_max_batches = args.val_max_batches if args.val_max_batches > 0 else None
 
     print(
         json.dumps(
             {
                 "device": str(device),
                 "pretrained_id": args.pretrained_id,
+                "init_checkpoint": str(args.init_checkpoint) if args.init_checkpoint else None,
                 "train_images": len(train_ds),
-                "val_images": len(val_ds),
+                "val_rdd_images": len(val_rdd_ds),
+                "val_extra_images": len(val_extra_ds) if val_extra_ds is not None else 0,
+                "strong_aug": args.strong_aug,
                 "countries": args.countries or "ALL",
                 "audit_split_counts": audit["split_counts"],
+                "stage2_mixed": mixed_audit,
             },
             indent=2,
         )
@@ -320,32 +388,71 @@ def main() -> None:
             steps += 1
 
         scheduler.step()
-        val_metrics = evaluate_map50(model, val_loader, device=device, conf_thr=0.25)
+        val_rdd = evaluate_map50(
+            model,
+            val_rdd_loader,
+            device=device,
+            conf_thr=0.25,
+            max_batches=val_max_batches,
+            amp=args.amp,
+        )
         avg_loss = round(running_loss / max(1, steps), 4)
-        elapsed = round(time.time() - t0, 1)
 
+        if val_extra_loader is not None:
+            val_extra = evaluate_map50(
+                model,
+                val_extra_loader,
+                device=device,
+                conf_thr=0.25,
+                max_batches=val_max_batches,
+                amp=args.amp,
+            )
+            closeup_ap50 = float(val_extra["per_class_ap50"].get("pothole", val_extra["map50"]))
+            selection_score = round(0.5 * float(val_rdd["map50"]) + 0.5 * closeup_ap50, 4)
+        else:
+            val_extra = None
+            closeup_ap50 = None
+            selection_score = float(val_rdd["map50"])
+
+        elapsed = round(time.time() - t0, 1)
         rec = {
             "epoch": epoch,
             "train_loss": avg_loss,
-            "val_map50": val_metrics["map50"],
-            "val_per_class_ap50": val_metrics["per_class_ap50"],
+            "val_map50": val_rdd["map50"],
+            "val_per_class_ap50": val_rdd["per_class_ap50"],
+            "val_extra_pothole_ap50": round(closeup_ap50, 4) if closeup_ap50 is not None else None,
+            "selection_score": selection_score,
             "elapsed_sec": elapsed,
         }
         history.append(rec)
-        print(f"Epoch {epoch:02d}/{args.epochs:02d} | loss={avg_loss:.4f} | val_mAP50={val_metrics['map50']:.4f} | {elapsed}s")
+        if closeup_ap50 is not None:
+            print(
+                f"Epoch {epoch:02d}/{args.epochs:02d} | loss={avg_loss:.4f} | "
+                f"rdd_mAP50={val_rdd['map50']:.4f} | closeup_pothole_AP50={closeup_ap50:.4f} | "
+                f"score={selection_score:.4f} | {elapsed}s"
+            )
+        else:
+            print(
+                f"Epoch {epoch:02d}/{args.epochs:02d} | loss={avg_loss:.4f} | "
+                f"val_mAP50={val_rdd['map50']:.4f} | {elapsed}s"
+            )
 
         ckpt = {
             "epoch": epoch,
             "pretrained_id": args.pretrained_id,
+            "init_checkpoint": str(args.init_checkpoint) if args.init_checkpoint else None,
             "img_size": args.img_size,
             "countries": args.countries,
+            "extra_sources": [a["source"] for a in extra_audits],
             "classes": RDD2022_CLASSES,
-            "val_metrics": val_metrics,
+            "val_metrics": val_rdd,
+            "val_extra_metrics": val_extra,
+            "selection_score": selection_score,
             "model_state": model.state_dict(),
         }
         torch.save(ckpt, last_path)
-        if val_metrics["map50"] >= best_map50:
-            best_map50 = val_metrics["map50"]
+        if selection_score >= best_score:
+            best_score = selection_score
             torch.save(ckpt, best_path)
             if args.checkpoint_copy_dir is not None:
                 shutil.copy2(best_path, args.checkpoint_copy_dir / "best.pt")

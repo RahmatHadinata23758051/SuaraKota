@@ -511,6 +511,7 @@ class Rdd2022DetectionDataset(TorchDataset):
         samples: list[DetectionSample],
         img_size: int = 640,
         augment: bool = False,
+        strong_aug: bool = False,
     ) -> None:
         import albumentations as A
 
@@ -523,7 +524,37 @@ class Rdd2022DetectionDataset(TorchDataset):
             min_visibility=0.25,
             clip=True,
         )
-        if augment:
+        if augment and strong_aug:
+            ops: list[Any] = [
+                A.Resize(img_size, img_size),
+                A.HorizontalFlip(p=0.5),
+                A.Affine(
+                    scale=(0.82, 1.18),
+                    translate_percent=(-0.06, 0.06),
+                    rotate=(-5, 5),
+                    p=0.5,
+                ),
+            ]
+            if hasattr(A, "RandomShadow"):
+                try:
+                    ops.append(A.RandomShadow(p=0.35))
+                except Exception:
+                    pass
+            ops.extend(
+                [
+                    A.RandomBrightnessContrast(brightness_limit=0.30, contrast_limit=0.30, p=0.7),
+                    A.HueSaturationValue(hue_shift_limit=12, sat_shift_limit=28, val_shift_limit=20, p=0.5),
+                    A.OneOf(
+                        [
+                            A.GaussianBlur(blur_limit=(3, 5), p=1.0),
+                            A.MotionBlur(blur_limit=(3, 5), p=1.0),
+                        ],
+                        p=0.25,
+                    ),
+                ]
+            )
+            self.transform = A.Compose(ops, bbox_params=bbox_params)
+        elif augment:
             self.transform = A.Compose(
                 [
                     A.Resize(img_size, img_size),
@@ -593,28 +624,298 @@ def collate_rtdetr(
     return pixel_values, labels
 
 
+def _load_extra_yolo_schema(extra_dir: Path) -> tuple[dict[str, int], set[str], str]:
+    """Read YAML/classes.txt for external datasets (e.g., pothole/crack/manhole) cleanly."""
+    yaml_candidates = sorted(
+        [*extra_dir.rglob("*.yaml"), *extra_dir.rglob("*.yml")],
+        key=lambda p: (0 if p.name.lower() in ("data.yaml", "dataset.yaml") else 1, len(p.parts), str(p)),
+    )
+    for meta_path in yaml_candidates:
+        try:
+            text = meta_path.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        names_by_idx = _extract_names_from_yaml_text(text)
+        if not names_by_idx:
+            continue
+        mapping: dict[str, int] = {}
+        ambiguous_ids: set[str] = set()
+        for idx, raw_name in names_by_idx.items():
+            norm = re.sub(r"[\s\-]+", "_", raw_name.strip().lower())
+            cid = _normalize_class_name(raw_name)
+            if cid is not None:
+                mapping[str(idx)] = cid
+            elif norm in ("crack", "cracks"):
+                ambiguous_ids.add(str(idx))
+        if mapping:
+            return mapping, ambiguous_ids, f"metadata:{meta_path.name}"
+
+    txt_candidates = sorted(
+        [p for p in extra_dir.rglob("*.txt") if p.name.lower() in ("classes.txt", "names.txt")],
+        key=lambda p: (len(p.parts), str(p)),
+    )
+    for txt_path in txt_candidates:
+        try:
+            lines = [ln.strip() for ln in txt_path.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+        except Exception:
+            continue
+        mapping = {}
+        ambiguous_ids = set()
+        for idx, raw_name in enumerate(lines):
+            norm = re.sub(r"[\s\-]+", "_", raw_name.strip().lower())
+            cid = _normalize_class_name(raw_name)
+            if cid is not None:
+                mapping[str(idx)] = cid
+            elif norm in ("crack", "cracks"):
+                ambiguous_ids.add(str(idx))
+        if mapping:
+            return mapping, ambiguous_ids, f"metadata:{txt_path.name}"
+
+    return {"0": 3}, set(), "default_single_class_pothole"
+
+
+def discover_extra_pothole_samples(
+    extra_dir: Path,
+    source_name: str | None = None,
+) -> tuple[dict[str, list[DetectionSample]], dict[str, Any]]:
+    """Discover extra close-up/wet/hard-negative pothole samples (VOC XML or YOLO txt)."""
+    src_label = source_name or extra_dir.name
+    all_images = sorted(
+        p
+        for p in extra_dir.rglob("*")
+        if p.is_file()
+        and p.suffix.lower() in IMAGE_EXTS
+        and "annotations" not in [part.lower() for part in p.parts]
+    )
+
+    yolo_map, ambiguous_ids, yolo_source = _load_extra_yolo_schema(extra_dir)
+    labeled: list[DetectionSample] = []
+    skipped_unlabeled = 0
+    skipped_ambiguous_crack = 0
+    hard_negative_images = 0
+    class_counts: Counter[str] = Counter()
+    ann_formats: Counter[str] = Counter()
+
+    for img_path in all_images:
+        ann_path, fmt = _resolve_annotation_for_image(img_path)
+        if ann_path is None:
+            skipped_unlabeled += 1
+            continue
+
+        if fmt == "voc_xml":
+            try:
+                tree = ET.parse(ann_path)
+                root = tree.getroot()
+                has_ambiguous = any(
+                    re.sub(r"[\s\-]+", "_", (obj.findtext("name") or "").strip().lower()) in ("crack", "cracks")
+                    for obj in root.findall("object")
+                )
+                if has_ambiguous:
+                    skipped_ambiguous_crack += 1
+                    continue
+                with Image.open(img_path) as im:
+                    w, h = im.size
+            except Exception:
+                continue
+            boxes, labels = _parse_voc_xml(ann_path, w, h)
+        else:
+            raw_lines = ann_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            tokens = [ln.strip().split()[0].strip() for ln in raw_lines if len(ln.strip().split()) >= 5]
+            if any(
+                (t in ambiguous_ids) or (re.sub(r"[\s\-]+", "_", t.lower()) in ("crack", "cracks"))
+                for t in tokens
+            ):
+                skipped_ambiguous_crack += 1
+                continue
+            boxes, labels = _parse_yolo_txt(ann_path, numeric_class_map=yolo_map)
+
+        ann_formats[fmt] += 1
+        if not boxes:
+            hard_negative_images += 1
+        labeled.append(
+            DetectionSample(
+                image_path=img_path,
+                country=src_label,
+                split_hint=_detect_split_hint(img_path),
+                boxes_cxcywh=tuple(boxes),
+                class_labels=tuple(labels),
+            )
+        )
+        for cid in labels:
+            class_counts[RDD2022_CLASSES[cid]] += 1
+
+    if not labeled:
+        raise RuntimeError(f"No usable extra pothole/road images found under {extra_dir}")
+
+    explicit_by_split: dict[str, list[DetectionSample]] = defaultdict(list)
+    for s in labeled:
+        explicit_by_split[s.split_hint].append(s)
+
+    if explicit_by_split["train"] and (explicit_by_split["val"] or explicit_by_split["test"]):
+        train_list = explicit_by_split["train"]
+        val_list = explicit_by_split["val"]
+        test_list = explicit_by_split["test"]
+        if not test_list and val_list:
+            mid = max(1, len(val_list) // 2)
+            test_list = val_list[mid:]
+            val_list = val_list[:mid]
+        elif not val_list and test_list:
+            mid = max(1, len(test_list) // 2)
+            val_list = test_list[:mid]
+            test_list = test_list[mid:]
+        split_mode = "explicit_folders"
+    else:
+        rng = random.Random(42)
+        shuffled = list(labeled)
+        rng.shuffle(shuffled)
+        n = len(shuffled)
+        n_val = max(1, int(round(n * 0.10))) if n >= 5 else max(0, min(1, n - 1))
+        n_test = max(1, int(round(n * 0.10))) if n >= 6 else 0
+        val_list = shuffled[:n_val]
+        test_list = shuffled[n_val : n_val + n_test] if n_test > 0 else list(val_list)
+        train_list = shuffled[n_val + n_test :]
+        split_mode = "deterministic_80_10_10_seed42"
+
+    splits = {"train": train_list, "val": val_list, "test": test_list}
+    audit = {
+        "source": src_label,
+        "data_dir": str(extra_dir),
+        "split_mode": split_mode,
+        "total_images": len(labeled),
+        "hard_negative_images": hard_negative_images,
+        "skipped_ambiguous_crack": skipped_ambiguous_crack,
+        "skipped_unlabeled": skipped_unlabeled,
+        "split_counts": {k: len(v) for k, v in splits.items()},
+        "class_box_counts": dict(sorted(class_counts.items())),
+        "annotation_formats": dict(ann_formats),
+        "yolo_schema_source": yolo_source,
+    }
+    return splits, audit
+
+
+def build_stage2_mixed_splits(
+    rdd_splits: dict[str, list[DetectionSample]],
+    extra_split_list: list[dict[str, list[DetectionSample]]],
+    rdd_replay_max: int = 2500,
+    extra_oversample: int = 3,
+    seed: int = 42,
+) -> tuple[dict[str, list[DetectionSample]], dict[str, Any]]:
+    """Build Stage-2 balanced RDD2022 replay + oversampled extra close-up pothole splits."""
+    rng = random.Random(seed)
+    rdd_train = list(rdd_splits["train"])
+    rng.shuffle(rdd_train)
+
+    if rdd_replay_max > 0 and len(rdd_train) > rdd_replay_max:
+        # Prioritize balanced coverage across all 4 RDD2022 classes before filling remaining budget
+        per_class_quota = max(1, rdd_replay_max // len(RDD2022_CLASSES))
+        selected_indices: set[int] = set()
+        for cid in range(len(RDD2022_CLASSES)):
+            picked = 0
+            for idx, s in enumerate(rdd_train):
+                if idx in selected_indices:
+                    continue
+                if cid in s.class_labels:
+                    selected_indices.add(idx)
+                    picked += 1
+                    if picked >= per_class_quota:
+                        break
+        for idx in range(len(rdd_train)):
+            if len(selected_indices) >= rdd_replay_max:
+                break
+            selected_indices.add(idx)
+        rdd_replay = [rdd_train[i] for i in sorted(selected_indices)]
+    else:
+        rdd_replay = rdd_train
+
+    extra_train: list[DetectionSample] = []
+    val_extra: list[DetectionSample] = []
+    test_extra: list[DetectionSample] = []
+    for sp in extra_split_list:
+        extra_train.extend(sp.get("train", []))
+        val_extra.extend(sp.get("val", []))
+        test_extra.extend(sp.get("test", []))
+
+    oversample = max(1, int(extra_oversample))
+    train_mixed = list(rdd_replay) + (extra_train * oversample)
+    rng.shuffle(train_mixed)
+
+    mixed_class_counts: Counter[str] = Counter()
+    for s in train_mixed:
+        for cid in s.class_labels:
+            mixed_class_counts[RDD2022_CLASSES[cid]] += 1
+
+    splits = {
+        "train": train_mixed,
+        "val_rdd": list(rdd_splits["val"]),
+        "val_extra": val_extra,
+        "test_rdd": list(rdd_splits["test"]),
+        "test_extra": test_extra,
+    }
+    audit = {
+        "rdd_replay_train_images": len(rdd_replay),
+        "extra_unique_train_images": len(extra_train),
+        "extra_oversample": oversample,
+        "total_mixed_train_images": len(train_mixed),
+        "val_rdd_images": len(splits["val_rdd"]),
+        "val_extra_images": len(val_extra),
+        "test_rdd_images": len(splits["test_rdd"]),
+        "test_extra_images": len(test_extra),
+        "mixed_train_class_box_counts": dict(sorted(mixed_class_counts.items())),
+    }
+    return splits, audit
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Audit RDD2022 directory and emit manifest JSON")
     parser.add_argument("--data-dir", type=Path, required=True)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--countries", nargs="*", default=None)
     parser.add_argument("--yolo-schema", choices=["auto", "4class", "5class"], default="auto")
+    parser.add_argument("--extra-pothole-dirs", nargs="*", type=Path, default=None)
+    parser.add_argument("--rdd-replay-max", type=int, default=0)
+    parser.add_argument("--extra-oversample", type=int, default=3)
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     splits, audit = discover_rdd2022_samples(args.data_dir, countries=args.countries, yolo_schema=args.yolo_schema)
+
+    if args.extra_pothole_dirs:
+        extra_splits: list[dict[str, list[DetectionSample]]] = []
+        extra_audits: list[dict[str, Any]] = []
+        for edir in args.extra_pothole_dirs:
+            esp, eaud = discover_extra_pothole_samples(edir)
+            extra_splits.append(esp)
+            extra_audits.append(eaud)
+        mixed_splits, mixed_audit = build_stage2_mixed_splits(
+            rdd_splits=splits,
+            extra_split_list=extra_splits,
+            rdd_replay_max=args.rdd_replay_max,
+            extra_oversample=args.extra_oversample,
+        )
+        audit["extra_datasets"] = extra_audits
+        audit["stage2_mixed"] = mixed_audit
+        manifest_samples = [
+            (str(s.image_path), len(s.boxes_cxcywh))
+            for k in ("train", "val_rdd", "val_extra", "test_rdd", "test_extra")
+            for s in mixed_splits[k]
+        ]
+    else:
+        manifest_samples = [
+            (str(s.image_path), len(s.boxes_cxcywh))
+            for k in ("train", "val", "test")
+            for s in splits[k]
+        ]
+
     (args.out_dir / "audit_report.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
 
     manifest = {
-        "dataset_id": "rdd2022_v1",
+        "dataset_id": "rdd2022_stage2_v2" if args.extra_pothole_dirs else "rdd2022_v1",
         "source_url": "https://www.kaggle.com/api/v1/datasets/download/aliabdelmenam/rdd-2022",
         "split_counts": audit["split_counts"],
         "country_counts": audit["country_counts"],
+        "stage2_mixed": audit.get("stage2_mixed"),
         "manifest_sha256": hashlib.sha256(
-            json.dumps(
-                [(str(s.image_path), len(s.boxes_cxcywh)) for k in ("train", "val", "test") for s in splits[k]],
-                sort_keys=True,
-            ).encode("utf-8")
+            json.dumps(manifest_samples, sort_keys=True).encode("utf-8")
         ).hexdigest(),
     }
     (args.out_dir / "dataset_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
