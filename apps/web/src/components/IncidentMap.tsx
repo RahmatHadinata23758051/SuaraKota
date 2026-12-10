@@ -1,6 +1,6 @@
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 export interface MapMarkerItem {
   public_ref: string;
@@ -51,13 +51,13 @@ function isWebGlSupported(): boolean {
 function markerColorForStatus(status: string): string {
   switch (status) {
     case "resolved":
-      return "#059669";
+      return "#15805d";
     case "in_progress":
-      return "#4f46e5";
+      return "#6853a0";
     case "verified":
-      return "#0284c7";
+      return "#277c9a";
     default:
-      return "#1d4ed8";
+      return "#2563eb";
   }
 }
 
@@ -86,7 +86,7 @@ function densityStyleForCount(count: number): {
   if (count >= 5) {
     return {
       bg: "rgba(59, 130, 246, 0.82)",
-      border: "#1d4ed8",
+      border: "#2563eb",
       fg: "#ffffff",
       sizePx: 32,
     };
@@ -115,9 +115,11 @@ export function IncidentMap({
   const densityObjsRef = useRef<maplibregl.Marker[]>([]);
   const pickMarkerRef = useRef<maplibregl.Marker | null>(null);
   const webglReady = useMemo(() => isWebGlSupported(), []);
+  const [mapState, setMapState] = useState<"loading" | "ready" | "unavailable">("loading");
 
   useEffect(() => {
     if (!webglReady || !containerRef.current) return;
+    setMapState("loading");
 
     const map = new maplibregl.Map({
       container: containerRef.current,
@@ -144,9 +146,20 @@ export function IncidentMap({
     });
 
     map.addControl(new maplibregl.NavigationControl(), "top-right");
+    let sourceFailed = false;
+    map.on("error", () => {
+      sourceFailed = true;
+      setMapState("unavailable");
+    });
+    map.on("idle", () => {
+      if (!sourceFailed && map.areTilesLoaded()) setMapState("ready");
+    });
+    const loadingTimeout = window.setTimeout(() => {
+      setMapState(current => current === "loading" ? "unavailable" : current);
+    }, 12000);
 
     if (pickerMode) {
-      const pin = new maplibregl.Marker({ draggable: true, color: "#1d4ed8" })
+      const pin = new maplibregl.Marker({ draggable: true, color: "#2563eb" })
         .setLngLat([centerLng, centerLat])
         .addTo(map);
       pin.on("dragend", () => {
@@ -167,6 +180,7 @@ export function IncidentMap({
     mapRef.current = map;
 
     return () => {
+      window.clearTimeout(loadingTimeout);
       markerObjsRef.current.forEach((m) => m.remove());
       markerObjsRef.current = [];
       densityObjsRef.current.forEach((m) => m.remove());
@@ -256,14 +270,24 @@ export function IncidentMap({
 
   return (
     <div className="space-y-1">
+      <div className="sk-map-stage" data-map-state={mapState}>
       <div
         ref={containerRef}
         role="region"
         aria-label={ariaLabel}
+        aria-busy={mapState === "loading"}
+        inert={mapState !== "ready"}
         className="h-72 w-full rounded-lg border border-[var(--sk-border)]"
       />
+      {mapState !== "ready" && <div className="sk-map-state" role="status">
+        <strong>{mapState === "loading" ? "Memuat peta…" : "Peta dasar belum tersedia"}</strong>
+        <p>{mapState === "loading" ? "Menunggu data lokasi dari penyedia peta." : pickerMode ? "Gunakan input lintang dan bujur di bawah untuk menentukan lokasi. Muat ulang halaman untuk mencoba peta kembali." : "Gunakan daftar atau tabel untuk menelusuri lokasi dan rincian insiden. Muat ulang halaman untuk mencoba peta kembali."}</p>
+      </div>}
+      </div>
       <p className="text-xs text-[var(--sk-ink-muted)]">
-        {pickerMode
+        {mapState !== "ready"
+          ? pickerMode ? "Tentukan lokasi melalui input lintang dan bujur di bawah." : "Rincian lokasi tetap tersedia pada daftar atau tabel insiden."
+          : pickerMode
           ? "Klik peta atau seret pin untuk menyesuaikan koordinat titik masalah."
           : densityCells.length > 0
             ? "Klik lingkaran sebaran untuk melihat rincian total, aktif, dan selesai per wilayah grid. Peta dasar: © OpenStreetMap contributors."

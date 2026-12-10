@@ -18,15 +18,26 @@ export interface SignUpInput {
   email: string;
   phone: string;
   password: string;
+  callbackURL?: string;
 }
 
-async function parseAuthError(res: Response): Promise<string> {
+export class AuthRequestError extends Error {
+  constructor(message: string, public code: string, public status: number) { super(message); }
+}
+
+async function parseAuthError(res: Response): Promise<AuthRequestError> {
   const text = await res.text();
   try {
-    const parsed = JSON.parse(text) as { message?: string; error?: { message?: string } };
-    return parsed.error?.message ?? parsed.message ?? `Permintaan gagal (HTTP ${res.status})`;
+    const parsed = JSON.parse(text) as { code?: string; message?: string; error?: { code?: string; message?: string } };
+    const code = parsed.error?.code ?? parsed.code ?? "AUTH_ERROR";
+    const message = code === "INVALID_EMAIL_OR_PASSWORD" ? "Email atau kata sandi belum sesuai. Periksa kembali dan coba lagi."
+      : code === "EMAIL_NOT_VERIFIED" ? "Email Anda belum diverifikasi. Buka tautan verifikasi di kotak masuk Anda."
+      : res.status === 429 ? "Terlalu banyak percobaan. Tunggu beberapa saat sebelum mencoba lagi."
+      : res.status >= 500 ? "Layanan akun sedang tidak tersedia. Silakan coba lagi beberapa saat lagi."
+      : parsed.error?.message ?? parsed.message ?? "Permintaan belum berhasil. Silakan coba lagi.";
+    return new AuthRequestError(message, code, res.status);
   } catch {
-    return text || `Permintaan gagal (HTTP ${res.status})`;
+    return new AuthRequestError("Layanan akun belum dapat dihubungi. Silakan coba lagi.", "AUTH_ERROR", res.status);
   }
 }
 
@@ -40,10 +51,11 @@ export async function signUpCitizen(input: SignUpInput): Promise<void> {
       email: input.email,
       phone: input.phone,
       password: input.password,
+      callbackURL: input.callbackURL,
     }),
   });
   if (!res.ok) {
-    throw new Error(await parseAuthError(res));
+    throw await parseAuthError(res);
   }
 }
 
@@ -51,15 +63,15 @@ export interface SignInResult {
   twoFactorRedirect: boolean;
 }
 
-export async function signInEmail(email: string, password: string): Promise<SignInResult> {
+export async function signInEmail(email: string, password: string, callbackURL?: string): Promise<SignInResult> {
   const res = await fetch("/api/auth/sign-in/email", {
     method: "POST",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ email, password, callbackURL }),
   });
   if (!res.ok) {
-    throw new Error(await parseAuthError(res));
+    throw await parseAuthError(res);
   }
   const data = (await res.json().catch(() => ({}))) as { twoFactorRedirect?: boolean };
   if (!data.twoFactorRedirect) {
@@ -74,6 +86,14 @@ export interface EnableTwoFactorResult {
   backupCodes: string[];
 }
 
+export async function resendVerificationEmail(email: string, callbackURL: string): Promise<void> {
+  const res = await fetch("/api/auth/send-verification-email", {
+    method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, callbackURL }),
+  });
+  if (!res.ok) throw await parseAuthError(res);
+}
+
 export async function enableTwoFactor(password: string): Promise<EnableTwoFactorResult> {
   const res = await fetch("/api/auth/two-factor/enable", {
     method: "POST",
@@ -82,7 +102,7 @@ export async function enableTwoFactor(password: string): Promise<EnableTwoFactor
     body: JSON.stringify({ password }),
   });
   if (!res.ok) {
-    throw new Error(await parseAuthError(res));
+    throw await parseAuthError(res);
   }
   const data = (await res.json()) as {
     totpURI?: string;
@@ -114,7 +134,7 @@ export async function verifyTotpCode(code: string): Promise<void> {
     body: JSON.stringify({ code }),
   });
   if (!res.ok) {
-    throw new Error(await parseAuthError(res));
+    throw await parseAuthError(res);
   }
   await refreshAccessToken();
 }

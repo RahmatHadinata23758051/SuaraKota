@@ -1,5 +1,6 @@
 import { createRootRoute, createRoute, createRouter, Outlet } from "@tanstack/react-router";
 import { AppShell } from "./components/AppShell";
+import { parseAuthSearch } from "./lib/login-flow";
 import { HomePage } from "./routes/HomePage";
 import { IncidentDetailPage } from "./routes/IncidentDetailPage";
 import { LoginPage } from "./routes/LoginPage";
@@ -55,18 +56,21 @@ const myReportDetailRoute = createRoute({
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/masuk",
+  validateSearch: parseAuthSearch,
   component: LoginPage,
 });
 
 const registerRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/daftar",
+  validateSearch: parseAuthSearch,
   component: RegisterPage,
 });
 
 const internalRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/internal",
+  validateSearch: parseAuthSearch,
   component: StaffGatePage,
 });
 

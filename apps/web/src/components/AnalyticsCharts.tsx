@@ -52,7 +52,7 @@ export function ResolutionRing({
           x="30"
           y="34"
           textAnchor="middle"
-          fontSize="11"
+          fontSize="12"
           fontWeight="700"
           fill="#0f172a"
           className="tabular-nums"
@@ -137,7 +137,7 @@ export function DailyTrendChart({ series }: { series: AnalyticsTimeseriesPoint[]
   const yMax = Math.ceil(maxVal * 1.15);
   const yTicks = [0, Math.round(yMax / 2), yMax];
 
-  const slotW = plotW / windowSeries.length;
+  const slotW = Math.min(96, plotW / windowSeries.length);
   const barW = Math.max(5, Math.min(14, (slotW - 8) / 3));
 
   const yPos = (val: number) => padT + plotH - (val / yMax) * plotH;
@@ -161,7 +161,7 @@ export function DailyTrendChart({ series }: { series: AnalyticsTimeseriesPoint[]
           </span>
         </div>
         {activePoint && (
-          <div className="rounded-md border border-[var(--sk-border)] bg-[var(--sk-surface-muted)] px-2.5 py-1 font-mono text-[11px] text-[var(--sk-ink)] tabular-nums">
+          <div className="rounded-md border border-[var(--sk-border)] bg-[var(--sk-surface-muted)] px-2.5 py-1 font-mono text-xs text-[var(--sk-ink)] tabular-nums">
             <strong>{activePoint.date}</strong> · Laporan: {activePoint.reports_received} · Insiden:{" "}
             {activePoint.incidents_created} · Verifikasi: {activePoint.incidents_verified} · Selesai:{" "}
             {activePoint.incidents_resolved}
@@ -169,12 +169,15 @@ export function DailyTrendChart({ series }: { series: AnalyticsTimeseriesPoint[]
         )}
       </div>
 
-      <div className="w-full overflow-x-auto">
+      <p className="text-xs text-[var(--sk-ink-muted)]">Geser horizontal untuk melihat seluruh grafik. Data angka juga tersedia pada tabel di bawah.</p>
+      <div className="sk-scroll-region w-full overflow-x-auto" role="region" aria-label="Grafik tren harian, dapat digeser horizontal" tabIndex={0}>
         <svg
+          width={width}
+          height={height}
           viewBox={`0 0 ${width} ${height}`}
           role="img"
           aria-label="Grafik batang tren harian laporan dan insiden"
-          className="h-56 w-full min-w-[460px]"
+          className="h-auto w-full min-w-[680px]"
         >
           {yTicks.map((tick) => {
             const y = yPos(tick);
@@ -192,7 +195,7 @@ export function DailyTrendChart({ series }: { series: AnalyticsTimeseriesPoint[]
                   x={padL - 6}
                   y={y + 4}
                   textAnchor="end"
-                  fontSize="10"
+                  fontSize="14"
                   fill="#64748b"
                   fontFamily="ui-monospace, monospace"
                 >
@@ -259,7 +262,7 @@ export function DailyTrendChart({ series }: { series: AnalyticsTimeseriesPoint[]
                     x={centerX}
                     y={height - 10}
                     textAnchor="middle"
-                    fontSize="10"
+                    fontSize="14"
                     fill="#475569"
                     fontFamily="ui-monospace, monospace"
                   >
@@ -303,12 +306,12 @@ export function CategoryComparisonBars({ categories }: { categories: AnalyticsCa
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-[var(--sk-ink)]">{cat.label}</span>
                 {cat.ai_enabled && (
-                  <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900">
+                  <span className="rounded bg-blue-100 px-1.5 py-0.5 text-xs font-semibold text-blue-900">
                     AI Aktif
                   </span>
                 )}
               </div>
-              <div className="font-mono text-[11px] text-[var(--sk-ink-muted)] tabular-nums">
+              <div className="font-mono text-xs text-[var(--sk-ink-muted)] tabular-nums">
                 Selesai:{" "}
                 <strong className="text-[var(--sk-ink)]">
                   {resolvedPct === null ? "N/A (denom=0)" : `${resolvedPct}%`}
@@ -318,7 +321,7 @@ export function CategoryComparisonBars({ categories }: { categories: AnalyticsCa
             </div>
 
             <div className="space-y-1">
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex items-center gap-2 text-xs">
                 <span className="w-24 shrink-0 text-[var(--sk-ink-muted)]">Laporan ({cat.reports_received})</span>
                 <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200">
                   <div
@@ -327,7 +330,7 @@ export function CategoryComparisonBars({ categories }: { categories: AnalyticsCa
                   />
                 </div>
               </div>
-              <div className="flex items-center gap-2 text-[11px]">
+              <div className="flex items-center gap-2 text-xs">
                 <span className="w-24 shrink-0 text-[var(--sk-ink-muted)]">Insiden ({cat.incidents_created})</span>
                 <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-200">
                   <div
