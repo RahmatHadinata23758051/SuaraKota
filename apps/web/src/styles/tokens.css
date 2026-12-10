@@ -1,49 +1,45 @@
 :root {
-  /* Modern Civic & Analytics palette — high contrast WCAG 2.2 AA/AAA */
-  --sk-bg: #f8fafc;
+  --sk-bg: #fafbfc;
   --sk-surface: #ffffff;
-  --sk-surface-muted: #f1f5f9;
-  --sk-border: #e2e8f0;
-  --sk-border-strong: #cbd5e1;
-  --sk-ink: #0f172a;
-  --sk-ink-muted: #475569;
-
-  --sk-primary: #1d4ed8;
-  --sk-primary-hover: #1e40af;
-  --sk-primary-soft: #eff6ff;
+  --sk-surface-muted: #f4f5f7;
+  --sk-border: #e5e7eb;
+  --sk-border-strong: #8a929e;
+  --sk-ink: #181b22;
+  --sk-ink-muted: #626b78;
+  --sk-primary: #1f2937;
+  --sk-primary-hover: #111827;
+  --sk-primary-soft: #edf5ff;
   --sk-primary-ink: #ffffff;
-  --sk-accent: #0284c7;
+  --sk-accent: #15805d;
   --sk-focus: #2563eb;
-
-  /* Data visualization semantic palette */
-  --sk-chart-blue: #2563eb;
-  --sk-chart-sky: #0284c7;
-  --sk-chart-indigo: #4f46e5;
-  --sk-chart-emerald: #059669;
-  --sk-chart-amber: #d97706;
-  --sk-chart-rose: #dc2626;
-  --sk-chart-teal: #0d9488;
-
-  /* Status tokens */
-  --sk-status-submitted-bg: #f1f5f9;
-  --sk-status-submitted-fg: #1e293b;
-  --sk-status-review-bg: #fef3c7;
-  --sk-status-review-fg: #92400e;
-  --sk-status-verified-bg: #e0f2fe;
-  --sk-status-verified-fg: #075985;
-  --sk-status-progress-bg: #e0e7ff;
-  --sk-status-progress-fg: #3730a3;
-  --sk-status-resolved-bg: #dcfce7;
-  --sk-status-resolved-fg: #166534;
-  --sk-status-rejected-bg: #fee2e2;
-  --sk-status-rejected-fg: #991b1b;
-
-  /* Elevation & shape */
-  --sk-shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.05);
-  --sk-shadow-md: 0 4px 12px -2px rgb(15 23 42 / 0.08), 0 2px 6px -2px rgb(15 23 42 / 0.04);
+  --sk-on-dark: #d0e0e4;
+  --sk-chart-blue: #2176d2;
+  --sk-chart-sky: #287dc0;
+  --sk-chart-indigo: #6853a0;
+  --sk-chart-emerald: #15805d;
+  --sk-chart-amber: #a56616;
+  --sk-chart-rose: #b04646;
+  --sk-chart-teal: #357a76;
+  --sk-status-submitted-bg: #f4f5f7;
+  --sk-status-submitted-fg: #43575d;
+  --sk-status-review-bg: #fff1d6;
+  --sk-status-review-fg: #80500a;
+  --sk-status-verified-bg: #edf5ff;
+  --sk-status-verified-fg: #1858a5;
+  --sk-status-progress-bg: #edeaf7;
+  --sk-status-progress-fg: #594283;
+  --sk-status-resolved-bg: #e5f2e9;
+  --sk-status-resolved-fg: #206348;
+  --sk-status-rejected-bg: #fbeaea;
+  --sk-status-rejected-fg: #983c3c;
+  --sk-shadow-sm: 0 2px 4px rgb(23 46 55 / 0.04);
+  --sk-shadow-md: 0 12px 30px rgb(23 46 55 / 0.10);
   --sk-radius: 0.625rem;
-  --sk-touch-min: 44px;
-
-  /* Typography */
-  --sk-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --sk-touch-min: 2.75rem;
+  --sk-font-sans: "Public Sans Variable", "Segoe UI", Arial, sans-serif;
+  --sk-type-h1: clamp(1.5rem, 1.3rem + 0.6vw, 1.875rem);
+  --sk-type-h2: clamp(1.125rem, 1.05rem + 0.3vw, 1.25rem);
+  --sk-type-h3: 1.0625rem;
+  --sk-type-body: 1rem;
+  --sk-type-small: 0.875rem;
 }
