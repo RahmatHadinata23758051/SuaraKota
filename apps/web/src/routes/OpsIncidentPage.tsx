@@ -111,7 +111,7 @@ export function OpsIncidentPage() {
     return (
       <div className="mx-auto max-w-lg space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-6 text-sm text-amber-950">
         <p>Masuk sebagai operator atau observer untuk melihat workspace operasional insiden.</p>
-        <Link to="/masuk" className="sk-btn-primary">
+        <Link to="/masuk" search={{ returnTo: `/ops/insiden/${incidentId}` }} className="sk-btn-primary">
           Masuk ke Akun
         </Link>
       </div>
@@ -170,7 +170,7 @@ export function OpsIncidentPage() {
         </div>
       )}
 
-      <section className="sk-card p-6 space-y-4">
+      <section className="sk-page-header space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <span className="inline-block rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-700">
@@ -270,7 +270,7 @@ export function OpsIncidentPage() {
                       )}
 
                       {comp && (
-                        <div className="flex flex-wrap gap-3 rounded-md bg-[var(--sk-surface-muted)] px-3 py-2 font-mono text-[11px]">
+                        <div className="flex flex-wrap gap-3 rounded-md bg-[var(--sk-surface-muted)] px-3 py-2 font-mono text-xs">
                           <span>A (luas ROI): {comp.A ?? "-"}</span>
                           <span>T (kelas): {comp.T ?? "-"}</span>
                           {comp.N !== undefined && <span>N (jumlah): {comp.N}</span>}

@@ -36,6 +36,7 @@ export function ReportCreatePage() {
   const [lat, setLat] = useState<number>(DEFAULT_LAT);
   const [lng, setLng] = useState<number>(DEFAULT_LNG);
   const [accuracyM, setAccuracyM] = useState<number | null>(null);
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
   const [locationSource, setLocationSource] = useState<LocationSource>("manual_pin");
   const [radiusM, setRadiusM] = useState<number>(15);
   const [selectedExistingRef, setSelectedExistingRef] = useState<string | null>(null);
@@ -61,7 +62,7 @@ export function ReportCreatePage() {
   const nearbyQuery = useQuery({
     queryKey: ["nearby-candidates", category, lat, lng, radiusM],
     queryFn: () => getNearbyCandidates({ category, lat, lng, radius_m: radiusM }),
-    enabled: Boolean(category) && validCoords,
+    enabled: Boolean(category) && validCoords && locationConfirmed,
   });
 
   function handleRequestGps() {
@@ -75,6 +76,7 @@ export function ReportCreatePage() {
       (pos) => {
         setLat(Number(pos.coords.latitude.toFixed(6)));
         setLng(Number(pos.coords.longitude.toFixed(6)));
+        setLocationConfirmed(true);
         setAccuracyM(Math.round(pos.coords.accuracy));
         setLocationSource("gps");
         setSelectedExistingRef(null);
@@ -88,6 +90,7 @@ export function ReportCreatePage() {
   }
 
   function handleMapPick(pickedLat: number, pickedLng: number) {
+    setLocationConfirmed(true);
     setLat(pickedLat);
     setLng(pickedLng);
     setLocationSource(locationSource === "gps" || locationSource === "gps_adjusted" ? "gps_adjusted" : "manual_pin");
@@ -126,8 +129,8 @@ export function ReportCreatePage() {
       setSubmitError("Unggah minimal 1 foto bukti sebelum mengirim laporan.");
       return;
     }
-    if (!validCoords) {
-      setSubmitError("Koordinat lokasi tidak valid.");
+    if (!locationConfirmed || !validCoords) {
+      setSubmitError("Tentukan titik masalah melalui GPS, peta, atau koordinat manual sebelum mengirim laporan.");
       return;
     }
 
@@ -170,17 +173,24 @@ export function ReportCreatePage() {
   }
 
   if (actorQuery.isError) {
+    if (!(actorQuery.error instanceof ApiRequestError) || actorQuery.error.status !== 401) {
+      return <div className="sk-card p-6 flex flex-col gap-4">
+        <h1>Layanan laporan belum dapat dimuat</h1>
+        <p role="alert">Kami belum dapat memeriksa sesi akun Anda. Periksa koneksi dan coba lagi; Anda tidak perlu membuat akun baru.</p>
+        <button type="button" onClick={() => void actorQuery.refetch()} className="sk-btn-primary">Coba lagi</button>
+      </div>;
+    }
     return (
       <div className="mx-auto max-w-lg rounded-lg border border-[var(--sk-border)] bg-[var(--sk-surface)] p-6 space-y-3">
-        <h1 className="text-xl font-bold">Masuk untuk Melapor</h1>
+        <h1 className="text-xl font-bold">Masuk untuk membuat laporan</h1>
         <p className="text-sm text-[var(--sk-ink-muted)]">
-          Pengiriman laporan hanya tersedia bagi akun warga dengan email terverifikasi.
+          Gunakan akun warga agar laporan dapat tersimpan dalam riwayat pribadi Anda. Setelah masuk, pilih Lapor masalah dari menu layanan warga.
         </p>
         <div className="flex flex-wrap gap-3">
-          <Link to="/masuk" className="sk-btn-primary">
+          <Link to="/masuk" search={{ returnTo: "/lapor" }} className="sk-btn-primary">
             Masuk ke Akun
           </Link>
-          <Link to="/daftar" className="sk-btn-secondary">
+          <Link to="/daftar" search={{ returnTo: "/lapor" }} className="sk-btn-secondary">
             Daftar Akun Warga
           </Link>
         </div>
@@ -209,6 +219,7 @@ export function ReportCreatePage() {
           Klik tautan verifikasi pada email Anda terlebih dahulu sebelum mengirim laporan ke
           SuaraKota.
         </p>
+        <Link to="/masuk" search={{ returnTo: "/lapor" }} className="sk-btn-primary">Bantuan verifikasi email</Link>
       </div>
     );
   }
@@ -273,11 +284,11 @@ export function ReportCreatePage() {
 
   return (
     <form onSubmit={handleSubmit} className="w-full space-y-6">
-      <div className="sk-card p-6 space-y-1">
+      <div className="sk-page-header space-y-1">
         <h1 className="text-xl font-bold text-[var(--sk-ink)]">Buat Laporan Masalah Kota</h1>
         <p className="text-sm text-[var(--sk-ink-muted)]">
-          Foto dikirim ke penyimpanan privat dan metadata lokasi EXIF otomatis dihapus dari
-          turunan publik.
+          Pilih kategori, tentukan lokasi, lalu sertakan foto kondisi yang ingin dilaporkan.
+          Ambil foto hanya saat aman. Identitas dan kontak Anda tidak ditampilkan ke publik.
         </p>
       </div>
 
@@ -312,8 +323,9 @@ export function ReportCreatePage() {
 
         <div className="flex flex-wrap items-center gap-3">
           <button type="button" onClick={handleRequestGps} className="sk-btn-secondary">
-            Ambil Lokasi GPS
+            Gunakan lokasi saya
           </button>
+          {!locationConfirmed && <p className="sk-field-help">Peta belum menentukan lokasi kejadian. Gunakan GPS, pilih titik pada peta, atau isi koordinat manual.</p>}
           {geoStatus && <span className="text-xs text-[var(--sk-ink-muted)]">{geoStatus}</span>}
         </div>
 
@@ -335,9 +347,11 @@ export function ReportCreatePage() {
               type="number"
               step="any"
               required
-              value={lat}
+              value={Number.isFinite(lat) ? lat : ""}
               onChange={(e) => {
-                setLat(Number(e.target.value));
+                setLocationConfirmed(true);
+                setLat(e.target.value === "" ? Number.NaN : Number(e.target.value));
+                setAccuracyM(null);
                 setLocationSource("manual_pin");
                 setSelectedExistingRef(null);
               }}
@@ -353,9 +367,11 @@ export function ReportCreatePage() {
               type="number"
               step="any"
               required
-              value={lng}
+              value={Number.isFinite(lng) ? lng : ""}
               onChange={(e) => {
-                setLng(Number(e.target.value));
+                setLocationConfirmed(true);
+                setLng(e.target.value === "" ? Number.NaN : Number(e.target.value));
+                setAccuracyM(null);
                 setLocationSource("manual_pin");
                 setSelectedExistingRef(null);
               }}
@@ -375,7 +391,7 @@ export function ReportCreatePage() {
               konfirmasi atau masalah baru.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="sk-nearby-controls">
             <label htmlFor="nearby-radius" className="text-xs font-medium">
               Radius (m):
             </label>
@@ -393,6 +409,7 @@ export function ReportCreatePage() {
             <button
               type="button"
               onClick={() => void nearbyQuery.refetch()}
+              disabled={!locationConfirmed || !validCoords}
               className="sk-btn-secondary text-xs"
             >
               Cari Laporan Terdekat
@@ -457,6 +474,9 @@ export function ReportCreatePage() {
           <label htmlFor="report-photo" className="block text-sm font-medium">
             Unggah Foto (1–3 foto JPEG, PNG, atau WebP, maksimal 10 MB per foto)
           </label>
+          <div className="sk-upload-area" data-disabled={uploading || stagedMedia.length >= 3}>
+            <span>{uploading ? "Mengunggah foto…" : stagedMedia.length >= 3 ? "Batas 3 foto tercapai" : "Pilih foto dari perangkat"}</span>
+            <span>JPEG, PNG, atau WebP · maksimal 10 MB per foto</span>
           <input
             id="report-photo"
             type="file"
@@ -464,8 +484,9 @@ export function ReportCreatePage() {
             multiple
             disabled={uploading || stagedMedia.length >= 3}
             onChange={handleFileSelect}
-            className="mt-2 block w-full text-sm"
+            className="sk-upload-input"
           />
+          </div>
           {uploading && <p className="mt-1 text-xs text-[var(--sk-ink-muted)]">Mengunggah dan membersihkan metadata EXIF…</p>}
           {uploadError && (
             <p role="alert" className="mt-1 text-xs text-red-800">

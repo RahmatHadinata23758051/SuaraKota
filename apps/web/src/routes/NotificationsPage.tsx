@@ -58,7 +58,7 @@ export function NotificationsPage() {
                 : "Gagal memuat notifikasi."}
         </p>
         {isUnauth && (
-          <Link to="/masuk" className="sk-btn-primary">
+          <Link to="/masuk" search={{ returnTo: "/notifikasi" }} className="sk-btn-primary">
             Masuk ke Akun
           </Link>
         )}
@@ -71,7 +71,7 @@ export function NotificationsPage() {
 
   return (
     <div className="space-y-6">
-      <div className="sk-card flex flex-wrap items-center justify-between gap-3 p-6">
+      <div className="sk-page-header flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <h1 className="inline-flex items-center gap-2 text-xl font-bold text-[var(--sk-ink)]">
             <Bell className="h-5 w-5 text-[var(--sk-primary)]" aria-hidden="true" />

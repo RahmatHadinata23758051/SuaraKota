@@ -46,7 +46,7 @@ export function ObserverIncidentDetailPage() {
 
   return (
     <div className="space-y-6">
-      <div className="sk-card flex flex-wrap items-center justify-between gap-3 p-6">
+      <div className="sk-page-header flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--sk-ink-muted)]">
             <span className="rounded bg-slate-100 px-2 py-0.5 font-mono font-semibold text-slate-800">

@@ -54,7 +54,7 @@ export function MyReportDetailPage() {
         Kembali ke Riwayat Laporan Saya
       </Link>
 
-      <section className="sk-card p-6 space-y-4">
+      <section className="sk-page-header space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="space-y-1">
             <span className="inline-block rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-700">

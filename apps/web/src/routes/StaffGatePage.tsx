@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
+import { loginDestination, parseAuthSearch } from "../lib/login-flow";
 import { useState, type FormEvent } from "react";
 import { ApiRequestError, getActorContext } from "../lib/api";
 import {
@@ -10,6 +11,7 @@ import {
 } from "../lib/auth";
 
 export function StaffGatePage() {
+  const search = parseAuthSearch(useSearch({ strict: false }));
   const queryClient = useQueryClient();
   const [mfaPassword, setMfaPassword] = useState("");
   const [totpSetup, setTotpSetup] = useState<EnableTwoFactorResult | null>(null);
@@ -82,10 +84,10 @@ export function StaffGatePage() {
 
   return (
     <div className="mx-auto max-w-xl sk-card p-6 space-y-4">
-      <h1 className="text-xl font-bold">Pemeriksaan Akses Internal & MFA Sesi</h1>
+      <h1 className="text-xl font-bold">Akses petugas</h1>
       <p className="text-sm text-[var(--sk-ink-muted)]">
-        Akses operator dan observer diverifikasi langsung terhadap sesi aktif dan jaminan MFA di
-        server, bukan klaim klien.
+        Untuk membuka ruang kerja, gunakan akun petugas dan selesaikan verifikasi keamanan
+        dengan aplikasi autentikator Anda.
       </p>
 
       {actorQuery.isLoading && <p className="text-sm">Memeriksa sesi aktif…</p>}
@@ -97,7 +99,7 @@ export function StaffGatePage() {
               ? actorQuery.error.message
               : "Sesi belum terautentikasi."}
           </p>
-          <Link to="/masuk" className="sk-btn-primary">
+          <Link to="/masuk" search={{ returnTo: search.returnTo ?? "/internal" }} className="sk-btn-primary">
             Masuk Terlebih Dahulu
           </Link>
         </div>
@@ -105,6 +107,7 @@ export function StaffGatePage() {
 
       {actorQuery.isSuccess && (
         <div className="space-y-4">
+          <details><summary className="sk-text-button">Informasi akun dan sesi</summary>
           <dl className="grid grid-cols-1 gap-2 rounded bg-[var(--sk-surface-muted)] p-4 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-xs text-[var(--sk-ink-muted)]">Peran Aktif</dt>
@@ -126,12 +129,12 @@ export function StaffGatePage() {
               <dt className="text-xs text-[var(--sk-ink-muted)]">Subjek Akun</dt>
               <dd className="font-mono text-xs break-all">{actorQuery.data.subject}</dd>
             </div>
-          </dl>
+          </dl></details>
 
           {actorQuery.data.role === "citizen" && (
             <div role="alert" className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-900">
-              Akun warga tidak memiliki akses ke antrean internal operator maupun analitik observer
-              (ditolak otomatis dengan HTTP 403).
+              Akun warga tidak memiliki akses petugas. Gunakan layanan warga untuk membuat dan memantau laporan.
+              <Link to="/lapor" className="sk-btn-primary mt-3">Kembali ke layanan warga</Link>
             </div>
           )}
 
@@ -184,7 +187,7 @@ export function StaffGatePage() {
                     </button>
                     <p className="text-xs text-amber-900">
                       Jika akun Anda sudah mengaktifkan TOTP sebelumnya, silakan{" "}
-                      <Link to="/masuk" className="font-semibold underline">
+                      <Link to="/masuk" search={{ returnTo: search.returnTo ?? "/internal" }} className="font-semibold underline">
                         masuk ulang di halaman masuk
                       </Link>{" "}
                       untuk memasukkan kode 6 digit.
@@ -215,7 +218,7 @@ export function StaffGatePage() {
                         <summary className="cursor-pointer font-medium">
                           Lihat otpauth:// URI lengkap
                         </summary>
-                        <code className="mt-1 block break-all rounded bg-[var(--sk-surface-muted)] p-2 font-mono text-[11px]">
+                        <code className="mt-1 block break-all rounded bg-[var(--sk-surface-muted)] p-2 font-mono text-xs">
                           {totpSetup.totpURI}
                         </code>
                       </details>
@@ -226,7 +229,7 @@ export function StaffGatePage() {
                         <summary className="cursor-pointer font-medium">
                           Kode Cadangan ({totpSetup.backupCodes.length} kode)
                         </summary>
-                        <ul className="mt-2 grid grid-cols-2 gap-1 rounded bg-[var(--sk-surface-muted)] p-2 font-mono text-[11px]">
+                        <ul className="mt-2 grid grid-cols-2 gap-1 rounded bg-[var(--sk-surface-muted)] p-2 font-mono text-xs">
                           {totpSetup.backupCodes.map((code) => (
                             <li key={code}>{code}</li>
                           ))}
@@ -268,14 +271,9 @@ export function StaffGatePage() {
                   <strong>{actorQuery.data.role}</strong>.
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Link to="/analitik" className="sk-btn-primary text-xs">
-                    Buka Analitik Observer
+                  <Link to={loginDestination(actorQuery.data, search.returnTo === "/internal" ? undefined : search.returnTo)} className="sk-btn-primary text-xs">
+                    {actorQuery.data.role === "operator" ? "Buka Antrean Operasional" : "Buka Analitik"}
                   </Link>
-                  {actorQuery.data.role === "operator" && (
-                    <Link to="/ops" className="sk-btn-secondary text-xs">
-                      Buka Antrean Operasional
-                    </Link>
-                  )}
                 </div>
               </div>
             )}

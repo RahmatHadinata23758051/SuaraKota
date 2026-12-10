@@ -116,7 +116,7 @@ export function IncidentDetailPage() {
         </Link>
       </div>
 
-      <section className="sk-card p-6 space-y-4">
+      <section className="sk-page-header space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <span className="inline-block rounded bg-slate-100 px-2 py-0.5 text-xs font-mono font-medium text-slate-700">
@@ -231,7 +231,7 @@ export function IncidentDetailPage() {
 
           {!isVerifiedCitizen ? (
             <p className="text-sm text-[var(--sk-ink-muted)]">
-              <Link to="/masuk" className="font-semibold text-[var(--sk-primary)] underline">
+              <Link to="/masuk" search={{ returnTo: `/insiden/${publicRef}` }} className="font-semibold text-[var(--sk-primary)] underline">
                 Masuk dengan akun warga terverifikasi
               </Link>{" "}
               untuk mengajukan peninjauan ulang.

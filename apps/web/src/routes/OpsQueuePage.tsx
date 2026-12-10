@@ -106,7 +106,7 @@ export function OpsQueuePage() {
       <div className="mx-auto max-w-lg rounded-lg border border-amber-300 bg-amber-50 p-6 space-y-3 text-sm text-amber-950">
         <h1 className="text-lg font-bold">Akses Terbatas Petugas</h1>
         <p>Masuk dengan akun operator atau observer serta selesaikan MFA TOTP.</p>
-        <Link to="/masuk" className="sk-btn-primary">
+        <Link to="/masuk" search={{ returnTo: "/ops" }} className="sk-btn-primary">
           Masuk ke Akun
         </Link>
       </div>
@@ -136,7 +136,7 @@ export function OpsQueuePage() {
         <p>
           Sesi internal Anda belum terverifikasi TOTP. Selesaikan verifikasi MFA pada halaman masuk.
         </p>
-        <Link to="/masuk" className="sk-btn-primary">
+        <Link to="/masuk" search={{ returnTo: "/ops" }} className="sk-btn-primary">
           Verifikasi MFA
         </Link>
       </div>
@@ -145,7 +145,7 @@ export function OpsQueuePage() {
 
   return (
     <div className="space-y-6">
-      <section className="sk-card p-6 space-y-4">
+      <section className="sk-page-header space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <h1 className="text-xl font-bold tracking-tight text-[var(--sk-ink)]">
@@ -153,7 +153,7 @@ export function OpsQueuePage() {
             </h1>
             <p className="text-sm text-[var(--sk-ink-muted)]">
               {isOperator
-                ? "Ambil insiden secara atomik sebelum melakukan verifikasi, moderasi foto, inspeksi AI, atau penyelesaian."
+                ? "Ambil tanggung jawab atas insiden untuk meninjau laporan, memeriksa rekomendasi AI, dan memperbarui penanganannya."
                 : "Mode Observer (hanya baca): Anda dapat meninjau antrean tanpa dapat mengambil atau mengubah insiden."}
             </p>
           </div>

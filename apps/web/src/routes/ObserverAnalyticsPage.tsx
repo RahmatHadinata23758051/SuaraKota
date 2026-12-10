@@ -2,7 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Activity,
-  BarChart3,
   Clock,
   Download,
   Filter,
@@ -154,7 +153,7 @@ export function ObserverAnalyticsPage() {
           Anda harus masuk sebagai Observer atau Operator dengan MFA aktif untuk melihat analitik
           internal.
         </p>
-        <Link to="/masuk" className="sk-btn-primary">
+        <Link to="/masuk" search={{ returnTo: "/analitik" }} className="sk-btn-primary">
           Masuk ke Portal
         </Link>
       </div>
@@ -210,24 +209,20 @@ export function ObserverAnalyticsPage() {
   return (
     <div className="space-y-6">
       <section className="sk-card overflow-hidden">
-        <div className="border-b border-[var(--sk-border)] bg-gradient-to-r from-slate-50 via-white to-blue-50/70 p-6">
+        <div className="border-b border-[var(--sk-border)] bg-[var(--sk-surface)] p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-xs font-semibold text-[var(--sk-primary)]">
-                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Dashboard Analitik Non-PII
-                </span>
+                <h1 className="text-2xl font-bold tracking-tight text-[var(--sk-ink)]">
+                  Analitik kondisi kota
+                </h1>
                 <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-900">
                   <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
                   {isObserver ? "Observer (Read-Only)" : "Operator (View-Only)"}
                 </span>
               </div>
-              <h1 className="text-2xl font-bold tracking-tight text-[var(--sk-ink)]">
-                Analitik Pengawasan & Agregat Kota (Read-Only)
-              </h1>
               <p className="text-sm text-[var(--sk-ink-muted)]">
-                Pemantauan non-PII dengan pemisahan hitungan laporan warga vs unit insiden fisik.
+                Pantau masalah fisik, perkembangan penanganan, dan kontribusi laporan warga secara terpisah.
                 {isObserver &&
                   " Peran Observer bersifat baca-saja penuh dan tidak dapat mengubah status insiden."}
               </p>
@@ -366,7 +361,7 @@ export function ObserverAnalyticsPage() {
                     { label: "Ditolak", value: ov.reports_received.rejected, color: "var(--sk-chart-rose)" },
                   ]}
                 />
-                <div className="flex flex-wrap gap-2 text-[11px] text-[var(--sk-ink-muted)] tabular-nums">
+                <div className="flex flex-wrap gap-2 text-xs text-[var(--sk-ink-muted)] tabular-nums">
                   <span>Diterima: {ov.reports_received.accepted}</span>
                   <span>· Pending: {ov.reports_received.pending}</span>
                   <span>· Ditolak: {ov.reports_received.rejected}</span>
@@ -437,7 +432,7 @@ export function ObserverAnalyticsPage() {
                 <summary className="cursor-pointer text-xs font-semibold text-[var(--sk-primary)]">
                   Lihat Data Tabel Tren Harian ({tsSeries.slice(-14).length} hari)
                 </summary>
-                <div className="mt-3 max-h-60 overflow-y-auto">
+                <div className="sk-scroll-region mt-3 max-h-60 overflow-auto" role="region" aria-label="Data tabel tren harian, dapat digeser" tabIndex={0}>
                   <table className="w-full text-left text-xs tabular-nums">
                     <thead>
                       <tr className="border-b border-[var(--sk-border)] text-[var(--sk-ink-muted)]">
@@ -473,7 +468,7 @@ export function ObserverAnalyticsPage() {
                   SLA Penanganan (Jam)
                 </h2>
                 <SlaComparisonBars overview={ov} />
-                <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-[var(--sk-ink-muted)] tabular-nums">
+                <div className="grid grid-cols-2 gap-2 pt-1 text-xs text-[var(--sk-ink-muted)] tabular-nums">
                   <div className="rounded bg-[var(--sk-surface-muted)] p-2">
                     Sampel verifikasi: {ov.time_to_verify.sample_size} /{" "}
                     {ov.time_to_verify.coverage_total}
@@ -529,7 +524,7 @@ export function ObserverAnalyticsPage() {
             <CategoryComparisonBars categories={catItems} />
           </div>
 
-          <div className="overflow-x-auto lg:col-span-7">
+          <div className="sk-scroll-region overflow-x-auto lg:col-span-7" role="region" aria-label="Tabel perbandingan kategori, dapat digeser horizontal" tabIndex={0}>
             <table className="w-full text-left text-sm tabular-nums">
               <thead>
                 <tr className="border-b border-[var(--sk-border)] text-xs uppercase tracking-wide text-[var(--sk-ink-muted)]">
@@ -607,7 +602,7 @@ export function ObserverAnalyticsPage() {
                 ariaLabel="Peta sebaran kepadatan data wilayah"
               />
 
-              <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--sk-border)] bg-slate-50 px-3 py-2 text-[11px] text-[var(--sk-ink-muted)]">
+              <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--sk-border)] bg-slate-50 px-3 py-2 text-xs text-[var(--sk-ink-muted)]">
                 <span className="font-semibold text-[var(--sk-ink)]">Legenda Kepadatan:</span>
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2.5 w-2.5 rounded-sm bg-[#93c5fd]" aria-hidden="true" />
@@ -649,7 +644,7 @@ export function ObserverAnalyticsPage() {
             </div>
 
             <div className="space-y-3 lg:col-span-5">
-              <div className="overflow-x-auto rounded-md border border-[var(--sk-border)]">
+              <div className="sk-scroll-region overflow-x-auto rounded-md border border-[var(--sk-border)]" role="region" aria-label="Tabel wilayah, dapat digeser horizontal" tabIndex={0}>
                 <table
                   className="w-full text-left text-xs tabular-nums"
                   aria-label="Alternatif daftar sel geospasial"
@@ -733,7 +728,7 @@ export function ObserverAnalyticsPage() {
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="sk-scroll-region overflow-x-auto" role="region" aria-label="Tabel beban kerja operator, dapat digeser horizontal" tabIndex={0}>
             <table className="w-full text-left text-xs tabular-nums">
               <thead>
                 <tr className="border-b border-[var(--sk-border)] uppercase tracking-wide text-[var(--sk-ink-muted)]">
