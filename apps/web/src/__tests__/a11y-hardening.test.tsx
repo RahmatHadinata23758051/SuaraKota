@@ -11,6 +11,8 @@ import { ObserverAnalyticsPage } from "../routes/ObserverAnalyticsPage";
 import { ReportCreatePage } from "../routes/ReportCreatePage";
 import { StaffGatePage } from "../routes/StaffGatePage";
 
+let currentPath = "/";
+
 vi.mock("@tanstack/react-router", async () => {
   const actual = await vi.importActual<typeof import("@tanstack/react-router")>(
     "@tanstack/react-router"
@@ -32,8 +34,9 @@ vi.mock("@tanstack/react-router", async () => {
       </a>
     ),
     useNavigate: () => vi.fn(),
+    useSearch: () => ({}),
     useParams: () => ({ publicRef: "SK-DEMO1", reportId: "rpt-1" }),
-    useLocation: () => ({ pathname: "/" }),
+    useLocation: () => ({ pathname: currentPath }),
   };
 });
 
@@ -46,6 +49,7 @@ function renderWithQuery(ui: React.ReactElement) {
 
 describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () => {
   beforeEach(() => {
+    currentPath = "/";
     vi.restoreAllMocks();
     setAccessToken("eyJhbGciOiJSUzI1NiJ9.mock.sig");
   });
@@ -64,10 +68,33 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
 
     const skipLink = screen.getByRole("link", { name: /Langsung ke konten utama/i });
     expect(skipLink).toHaveAttribute("href", "#main-content");
-    expect(screen.getByRole("complementary", { name: /Sidebar navigasi/i })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Navigasi utama" })).toBeInTheDocument();
     const main = screen.getByRole("main");
     expect(main).toHaveAttribute("id", "main-content");
     expect(screen.getByText(/Konten Portal Warga/i)).toBeInTheDocument();
+  });
+
+  it("opens the mobile navigation and returns focus when Escape closes it", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("Unauthorized", { status: 401 })));
+    renderWithQuery(<AppShell><p>Konten warga</p></AppShell>);
+    const trigger = screen.getByRole("button", { name: "Buka menu navigasi" });
+    expect(screen.queryByRole("navigation", { name: "Navigasi seluler" })).not.toBeInTheDocument();
+    fireEvent.click(trigger);
+    const navigation = screen.getByRole("navigation", { name: "Navigasi seluler" });
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(navigation).toBeInTheDocument();
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+    expect(trigger).toHaveFocus();
+  });
+
+  it("keeps authentication outside workspace navigation", () => {
+    currentPath = "/masuk";
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("Unauthorized", { status: 401 })));
+    renderWithQuery(<AppShell><h1>Masuk ke akun warga</h1></AppShell>);
+    expect(screen.getByRole("main")).toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Sidebar navigasi" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Buka menu navigasi" })).not.toBeInTheDocument();
   });
 
   it("renders non-map list fallback and non-WebGL map region on HomePage", async () => {
@@ -125,7 +152,7 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
     expect(
       screen.getByText(/Peta interaktif tidak tersedia pada peramban ini \(WebGL nonaktif\)/i)
     ).toBeInTheDocument();
-    expect(screen.getByRole("region")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Peta sebaran insiden publik" })).toBeInTheDocument();
   });
 
   it("associates explicit labels with every form control in ReportCreatePage", async () => {
@@ -330,12 +357,12 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
       </AppShell>
     );
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "Daftar Warga" })).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: /Daftar warga/i })).toBeInTheDocument()
     );
     expect(screen.getByRole("link", { name: "Masuk" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Antrean Operasional" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Dashboard Analitik" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Laporan Saya" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Antrean operasional/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Analitik kota" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Laporan saya/i })).not.toBeInTheDocument();
 
     // 2. Citizen
     view.unmount();
@@ -364,14 +391,15 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
       </AppShell>
     );
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "Laporan Saya" })).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: /Laporan saya/i })).toBeInTheDocument()
     );
     expect(screen.getByRole("link", { name: "Notifikasi" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Keluar" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Antrean Operasional" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Analitik" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Antrean operasional/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Analitik kota" })).not.toBeInTheDocument();
 
-    // 3. Operator
+    // 3. Operator in the operational workspace
+    currentPath = "/ops";
     citView.unmount();
     vi.stubGlobal(
       "fetch",
@@ -398,15 +426,16 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
       </AppShell>
     );
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "Antrean Operasional" })).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: /Antrean operasional/i })).toBeInTheDocument()
     );
-    expect(screen.getByRole("link", { name: "Analitik" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Status Akses" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Portal Publik" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Lapor Masalah" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Analitik kota" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Status akses/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Portal publik/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Lapor masalah/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Notifikasi" })).not.toBeInTheDocument();
 
-    // 4. Observer
+    // 4. Observer in the analytics workspace
+    currentPath = "/analitik";
     opView.unmount();
     vi.stubGlobal(
       "fetch",
@@ -433,10 +462,10 @@ describe("SuaraKota M7 Accessibility & Resilience Hardening (T22 / NFR-06)", () 
       </AppShell>
     );
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "Dashboard Analitik" })).toBeInTheDocument()
+      expect(screen.getByRole("link", { name: "Analitik kota" })).toBeInTheDocument()
     );
-    expect(screen.getByRole("link", { name: "Antrean (Baca-Saja)" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Status Akses" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Lapor Masalah" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Antrean.*hanya baca/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Status akses/i })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Lapor masalah/i })).not.toBeInTheDocument();
   });
 });

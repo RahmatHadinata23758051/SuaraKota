@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setAccessToken } from "../lib/auth";
@@ -86,6 +86,11 @@ describe("SuaraKota M2 Citizen + GIS UI", () => {
     );
 
     renderWithQuery(<ReportCreatePage />);
+
+    const latitude = await screen.findByLabelText("Lintang (Latitude)");
+    expect(screen.queryByText(/Konfirmasi laporan SK-NEAR1/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cari Laporan Terdekat" })).toBeDisabled();
+    fireEvent.change(latitude, { target: { value: "-5.39715" } });
 
     await waitFor(() => {
       expect(screen.getByLabelText("Lintang (Latitude)")).toBeInTheDocument();

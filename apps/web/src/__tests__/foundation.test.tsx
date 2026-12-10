@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { StatusBadge } from "../components/StatusBadge";
@@ -13,6 +13,7 @@ vi.mock("@tanstack/react-router", async () => {
   );
   return {
     ...actual,
+    useSearch: () => ({}),
     Link: ({
       children,
       to,
@@ -111,5 +112,18 @@ describe("SuaraKota M1 Frontend Foundations", () => {
     expect(screen.getByLabelText("Alamat Email")).toBeInTheDocument();
     expect(screen.getByLabelText("Nomor Telepon Kontak")).toBeInTheDocument();
     expect(screen.getByText(/tanpa verifikasi SMS OTP/i)).toBeInTheDocument();
+  });
+
+  it("distinguishes unavailable summary data from actual zero counts", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/public/summary")) return new Response("Unavailable", { status: 503 });
+      return new Response(JSON.stringify({ data: [], meta: { request_id: "summary-error" } }));
+    }));
+    renderWithQuery(<HomePage />);
+    await screen.findByText(/Ringkasan belum tersedia/i);
+    const summary = within(screen.getByRole("region", { name: "Ringkasan insiden yang dipublikasikan" }));
+    expect(summary.getAllByText("—")).toHaveLength(4);
+    expect(summary.queryByText("0")).not.toBeInTheDocument();
+    expect(summary.getByRole("button", { name: "Coba lagi" })).toBeInTheDocument();
   });
 });

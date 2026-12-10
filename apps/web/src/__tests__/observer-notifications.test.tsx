@@ -277,7 +277,7 @@ describe("SuaraKota M6 Citizen Notifications & Observer Analytics UI", () => {
     renderWithQuery(<ObserverAnalyticsPage />);
 
     await waitFor(() =>
-      expect(screen.getByText(/Analitik Pengawasan & Agregat Kota \(Read-Only\)/i)).toBeInTheDocument()
+      expect(screen.getByText(/Analitik kondisi kota/i)).toBeInTheDocument()
     );
     expect(screen.getByRole("button", { name: /Ekspor CSV Non-PII/i })).toBeInTheDocument();
     await waitFor(() =>
