@@ -47,3 +47,6 @@ backups/
 .agent/
 docs/
 AGENTS.md
+DESIGN.md
+PRODUCT.md
+.impeccable/
