@@ -278,6 +278,8 @@ pub async fn ops_queue(
         ORDER BY
             CASE WHEN $4::text = 'priority' THEN i.critical_flag END DESC NULLS LAST,
             CASE WHEN $4::text = 'priority' THEN i.effective_priority END DESC NULLS LAST,
+            CASE WHEN $4::text = 'priority' THEN i.created_at END ASC NULLS LAST,
+            CASE WHEN $4::text = 'priority' THEN i.id END ASC NULLS LAST,
             i.created_at DESC,
             i.id DESC
         LIMIT $3
@@ -2321,7 +2323,7 @@ pub async fn resolve_incident(
 
     let proof_rows = sqlx::query(
         r#"
-        SELECT id, incident_id, moderation_state
+        SELECT id, incident_id, kind, moderation_state
         FROM app.media
         WHERE id = ANY($1)
         FOR UPDATE
@@ -2342,12 +2344,13 @@ pub async fn resolve_incident(
             }
             for r in rows {
                 let m_inc: Option<Uuid> = r.get("incident_id");
+                let m_kind: String = r.get("kind");
                 let m_mod: String = r.get("moderation_state");
-                if m_inc != Some(incident_id) || m_mod != "approved" {
+                if m_inc != Some(incident_id) || m_mod != "approved" || m_kind != "handling_proof" {
                     return json_error(
                         StatusCode::UNPROCESSABLE_ENTITY,
                         "PROOF_NOT_APPROVED",
-                        "All resolution proof media must belong to this incident and be approved",
+                        "All resolution proof media must be approved handling_proof assets belonging to this incident",
                     );
                 }
             }

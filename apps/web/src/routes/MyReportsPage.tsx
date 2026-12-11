@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ClipboardList, PlusCircle } from "lucide-react";
+import { ClipboardList, PlusCircle, RotateCcw } from "lucide-react";
 import { StatusBadge } from "../components/StatusBadge";
-import { ApiRequestError, getMyReports } from "../lib/api";
+import { ApiRequestError, getMyReopenRequests, getMyReports } from "../lib/api";
 
 const REVIEW_LABEL: Record<string, string> = {
   pending: "Menunggu Review",
@@ -10,10 +10,23 @@ const REVIEW_LABEL: Record<string, string> = {
   rejected: "Ditolak",
 };
 
+const REOPEN_LABEL: Record<string, string> = {
+  pending: "Menunggu Review",
+  approved: "Disetujui",
+  rejected: "Ditolak",
+};
+
 export function MyReportsPage() {
   const reportsQuery = useQuery({
     queryKey: ["my-reports"],
     queryFn: () => getMyReports({ limit: 50 }),
+    retry: false,
+  });
+
+  const reopenQuery = useQuery({
+    queryKey: ["my-reopen-requests"],
+    queryFn: getMyReopenRequests,
+    enabled: reportsQuery.isSuccess,
     retry: false,
   });
 
@@ -48,6 +61,7 @@ export function MyReportsPage() {
   }
 
   const items = reportsQuery.data?.data ?? [];
+  const reopenItems = reopenQuery.data ?? [];
 
   return (
     <div className="space-y-6">
@@ -119,6 +133,59 @@ export function MyReportsPage() {
             </li>
           ))}
         </ul>
+      )}
+
+      {reopenItems.length > 0 && (
+        <section className="sk-card p-6 space-y-4">
+          <div className="space-y-1">
+            <h2 className="inline-flex items-center gap-2 text-lg font-bold text-[var(--sk-ink)]">
+              <RotateCcw className="h-4 w-4 text-[var(--sk-chart-amber)]" aria-hidden="true" />
+              Pengajuan Peninjauan Ulang (Reopen) Saya
+            </h2>
+            <p className="text-xs text-[var(--sk-ink-muted)]">
+              Status permintaan reopen yang Anda ajukan pada insiden berstatus selesai.
+            </p>
+          </div>
+          <ul className="space-y-3" aria-label="Daftar pengajuan reopen saya">
+            {reopenItems.map((rr) => (
+              <li
+                key={rr.reopen_request_id}
+                className="rounded-md border border-[var(--sk-border)] bg-[var(--sk-surface-muted)] p-4 space-y-2 text-sm"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--sk-ink-muted)]">
+                    <span className="rounded bg-white px-1.5 py-0.5 font-mono font-semibold text-[var(--sk-ink)]">
+                      {rr.public_ref}
+                    </span>
+                    <span>· Siklus #{rr.cycle}</span>
+                    <span>· Diajukan {rr.created_at}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded bg-white px-2 py-0.5 text-xs font-semibold text-[var(--sk-ink)]">
+                      {REOPEN_LABEL[rr.status] ?? rr.status}
+                    </span>
+                    <StatusBadge status={rr.incident_status} />
+                  </div>
+                </div>
+                <p className="text-[var(--sk-ink)]">{rr.reason}</p>
+                {rr.decision_reason && (
+                  <p className="rounded border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800">
+                    <strong>Alasan keputusan petugas:</strong> {rr.decision_reason}
+                  </p>
+                )}
+                <div className="pt-1 text-xs">
+                  <Link
+                    to="/insiden/$publicRef"
+                    params={{ publicRef: rr.public_ref }}
+                    className="font-semibold text-[var(--sk-primary)] underline"
+                  >
+                    Lihat Insiden Publik
+                  </Link>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
     </div>
   );

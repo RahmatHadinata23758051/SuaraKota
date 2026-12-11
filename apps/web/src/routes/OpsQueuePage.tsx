@@ -25,7 +25,7 @@ export function OpsQueuePage() {
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
-  const [sortBy, setSortBy] = useState<"default" | "newest">("default");
+  const [sortBy, setSortBy] = useState<"newest" | "priority">("newest");
   const [showAllQueue, setShowAllQueue] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimingId, setClaimingId] = useState<string | null>(null);
@@ -44,8 +44,8 @@ export function OpsQueuePage() {
   const isOperator = actorQuery.isSuccess && actorQuery.data.role === "operator";
 
   const queueQuery = useQuery({
-    queryKey: ["ops-queue"],
-    queryFn: getOpsQueue,
+    queryKey: ["ops-queue", sortBy],
+    queryFn: () => getOpsQueue(sortBy),
     enabled: staffAllowed,
   });
 
@@ -60,7 +60,7 @@ export function OpsQueuePage() {
 
   const filteredQueue = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    const list = queueItems.filter((it) => {
+    return queueItems.filter((it) => {
       if (categoryFilter && it.category !== categoryFilter) return false;
       if (statusFilter && it.status !== statusFilter) return false;
       if (q) {
@@ -69,11 +69,7 @@ export function OpsQueuePage() {
       }
       return true;
     });
-    if (sortBy === "newest") {
-      return [...list].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    }
-    return list;
-  }, [queueItems, searchTerm, categoryFilter, statusFilter, sortBy]);
+  }, [queueItems, searchTerm, categoryFilter, statusFilter]);
 
   const visibleQueue = showAllQueue ? filteredQueue : filteredQueue.slice(0, 12);
 
@@ -134,9 +130,10 @@ export function OpsQueuePage() {
       >
         <h1 className="text-lg font-bold">Verifikasi MFA Diperlukan</h1>
         <p>
-          Sesi internal Anda belum terverifikasi TOTP. Selesaikan verifikasi MFA pada halaman masuk.
+          Sesi internal Anda belum terverifikasi TOTP. Aktifkan atau selesaikan verifikasi MFA
+          terlebih dahulu di gerbang akses petugas.
         </p>
-        <Link to="/masuk" search={{ returnTo: "/ops" }} className="sk-btn-primary">
+        <Link to="/internal" search={{ returnTo: "/ops" }} className="sk-btn-primary">
           Verifikasi MFA
         </Link>
       </div>
@@ -238,6 +235,7 @@ export function OpsQueuePage() {
                   <option value="under_review">Ditinjau</option>
                   <option value="verified">Terverifikasi</option>
                   <option value="in_progress">Ditangani</option>
+                  <option value="resolved">Selesai (Reopen Menunggu)</option>
                 </select>
               </label>
 
@@ -245,11 +243,11 @@ export function OpsQueuePage() {
                 Urutan Tampilan
                 <select
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as "default" | "newest")}
+                  onChange={(e) => setSortBy(e.target.value as "newest" | "priority")}
                   className="sk-input mt-1 min-h-[38px] bg-white text-sm"
                 >
-                  <option value="default">Prioritas Antrean</option>
                   <option value="newest">Terbaru Masuk</option>
+                  <option value="priority">Prioritas Antrean (BR-03)</option>
                 </select>
               </label>
             </div>
@@ -315,7 +313,9 @@ export function OpsQueuePage() {
                         >
                           Buka Detail
                         </Link>
-                        {isOperator && it.status !== "rejected" && (
+                        {isOperator &&
+                          it.status !== "rejected" &&
+                          (it.status !== "resolved" || it.pending_reopen_count > 0) && (
                           <button
                             type="button"
                             disabled={claimingId === it.id}

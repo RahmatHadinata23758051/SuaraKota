@@ -229,6 +229,15 @@ export interface OpsAssignmentSummary {
   critical_flag: boolean;
 }
 
+export interface OpsCandidateItem {
+  id: string;
+  public_ref: string;
+  status: string;
+  visibility: string;
+  public_title: string | null;
+  distance_m: number;
+}
+
 export interface OpsAssessment {
   id: string;
   report_id: string;

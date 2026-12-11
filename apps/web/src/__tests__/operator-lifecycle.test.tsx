@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setAccessToken } from "../lib/auth";
@@ -140,6 +140,23 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
             })
           );
         }
+        if (url.includes("/candidates")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "inc-near-2",
+                  public_ref: "SK-NEAR-2",
+                  status: "submitted",
+                  visibility: "private",
+                  public_title: null,
+                  distance_m: 12.4,
+                },
+              ],
+              meta: { request_id: "r3" },
+            })
+          );
+        }
         return new Response(
           JSON.stringify({
             data: {
@@ -184,7 +201,18 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
                 claimed_at: "2026-12-07T00:05:00Z",
               },
               reports: [],
-              media: [],
+              media: [
+                {
+                  id: "med-pending-1",
+                  report_id: "rep-1",
+                  incident_id: null,
+                  reopen_request_id: null,
+                  kind: "report_photo",
+                  moderation_state: "pending",
+                  width: 640,
+                  height: 480,
+                },
+              ],
               assessments: [
                 {
                   id: "asm-1",
@@ -254,6 +282,164 @@ describe("SuaraKota M3 Operator Lifecycle UI", () => {
       expect(
         screen.getByRole("button", { name: /Verifikasi & Publikasikan/i })
       ).toBeInTheDocument();
+      expect(screen.getByPlaceholderText(/Skor override/i)).toHaveValue(null);
+      expect(screen.getByText(/Setujui Foto Laporan #1/i)).toBeInTheDocument();
+      expect(screen.getByText("SK-NEAR-2")).toBeInTheDocument();
+      expect(screen.getByText(/±12\.4 m/i)).toBeInTheDocument();
     });
+  });
+
+  it("uses newest sort by default, supports BR-03 priority sort + resolved filter, and links unverified MFA staff to /internal", async () => {
+    const calledUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        calledUrls.push(url);
+        if (url.includes("/me/context")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subject: "op-1",
+                role: "operator",
+                email_verified: true,
+                mfa_verified_in_session: true,
+              },
+              meta: { request_id: "r1" },
+            })
+          );
+        }
+        if (url.includes("/ops/my-assignments")) {
+          return new Response(JSON.stringify({ data: [], meta: { request_id: "r2" } }));
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: "inc-q1",
+                public_ref: "SK-Q1",
+                category: "road_damage",
+                category_label: "Jalan Rusak",
+                status: "submitted",
+                visibility: "private",
+                cycle: 1,
+                revision: 1,
+                public_title: null,
+                system_priority: 75,
+                effective_priority: 75,
+                unknown_score: false,
+                critical_flag: false,
+                report_count: 1,
+                pending_reopen_count: 0,
+                created_at: "2026-12-08T00:00:00Z",
+              },
+            ],
+            meta: { request_id: "r3" },
+          })
+        );
+      })
+    );
+
+    renderWithQuery(<OpsQueuePage />);
+    await waitFor(() => expect(screen.getByText("SK-Q1")).toBeInTheDocument());
+    expect(calledUrls.some((u) => u.endsWith("/api/v1/ops/queue?limit=100"))).toBe(true);
+
+    const statusSelect = screen.getByLabelText("Status");
+    expect(screen.getByRole("option", { name: /Selesai \(Reopen Menunggu\)/i })).toBeInTheDocument();
+    expect((statusSelect as HTMLSelectElement).value).toBe("");
+
+    const sortSelect = screen.getByLabelText("Urutan Tampilan") as HTMLSelectElement;
+    expect(sortSelect.value).toBe("newest");
+    fireEvent.change(sortSelect, { target: { value: "priority" } });
+
+    await waitFor(() =>
+      expect(calledUrls.some((u) => u.includes("/api/v1/ops/queue?limit=100&sort=priority"))).toBe(
+        true
+      )
+    );
+  });
+
+  it("routes staff with unverified session MFA on OpsQueuePage directly to /internal and hides Claim on resolved incident without reopen", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              subject: "op-1",
+              role: "operator",
+              email_verified: true,
+              mfa_verified_in_session: false,
+            },
+            meta: { request_id: "r1" },
+          })
+        )
+      )
+    );
+
+    renderWithQuery(<OpsQueuePage />);
+    const mfaLink = await screen.findByRole("link", { name: /Verifikasi MFA/i });
+    expect(mfaLink).toHaveAttribute("href", "/internal");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/me/context")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subject: "op-1",
+                role: "operator",
+                email_verified: true,
+                mfa_verified_in_session: true,
+              },
+              meta: { request_id: "r1" },
+            })
+          );
+        }
+        if (url.includes("/candidates")) {
+          return new Response(JSON.stringify({ data: [], meta: { request_id: "r2" } }));
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              id: "inc-res-1",
+              public_ref: "SK-RES-1",
+              category: "road_damage",
+              category_label: "Jalan Rusak",
+              location: { lat: -5.4, lng: 105.25 },
+              status: "resolved",
+              visibility: "published",
+              cycle: 1,
+              revision: 4,
+              public_title: "Jalan Sudah Diperbaiki",
+              agency_text: "Dinas PU",
+              system_priority: 50,
+              effective_priority: 50,
+              manual_override_active: false,
+              critical_flag: false,
+              priority_breakdown: null,
+              published_at: "2026-12-07T00:00:00Z",
+              verified_at: "2026-12-07T00:00:00Z",
+              resolved_at: "2026-12-08T00:00:00Z",
+              created_at: "2026-12-07T00:00:00Z",
+              active_assignment: null,
+              reports: [],
+              media: [],
+              assessments: [],
+              reopen_requests: [],
+              status_events: [],
+              audit_events: [],
+            },
+            meta: { request_id: "r3" },
+          })
+        );
+      })
+    );
+
+    renderWithQuery(<OpsIncidentPage />);
+    await waitFor(() => expect(screen.getByText("Jalan Sudah Diperbaiki")).toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /Ambil Tugas Ini/i })).not.toBeInTheDocument();
   });
 });

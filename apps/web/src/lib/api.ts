@@ -19,6 +19,7 @@ import type {
   NearbyCandidate,
   NotificationCollection,
   OpsAssignmentSummary,
+  OpsCandidateItem,
   OpsIncidentDetail,
   OpsQueueItem,
   PublicCategory,
@@ -258,8 +259,9 @@ export async function getMyReopenRequests(): Promise<CitizenReopenSummary[]> {
   return authJson<CitizenReopenSummary[]>("/api/v1/me/reopen-requests", "GET");
 }
 
-export async function getOpsQueue(): Promise<OpsQueueItem[]> {
-  return authJson<OpsQueueItem[]>("/api/v1/ops/queue?limit=100", "GET");
+export async function getOpsQueue(sort?: "newest" | "priority"): Promise<OpsQueueItem[]> {
+  const qs = sort === "priority" ? "?limit=100&sort=priority" : "?limit=100";
+  return authJson<OpsQueueItem[]>(`/api/v1/ops/queue${qs}`, "GET");
 }
 
 export async function getMyAssignments(): Promise<OpsAssignmentSummary[]> {
@@ -269,6 +271,17 @@ export async function getMyAssignments(): Promise<OpsAssignmentSummary[]> {
 export async function getOpsIncidentDetail(incidentId: string): Promise<OpsIncidentDetail> {
   return authJson<OpsIncidentDetail>(
     `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}`,
+    "GET"
+  );
+}
+
+export async function getOpsIncidentCandidates(
+  incidentId: string,
+  radiusM?: number
+): Promise<OpsCandidateItem[]> {
+  const qs = radiusM !== undefined ? `?radius_m=${encodeURIComponent(String(radiusM))}` : "";
+  return authJson<OpsCandidateItem[]>(
+    `/api/v1/ops/incidents/${encodeURIComponent(incidentId)}/candidates${qs}`,
     "GET"
   );
 }

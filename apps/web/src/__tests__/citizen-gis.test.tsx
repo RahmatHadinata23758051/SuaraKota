@@ -111,6 +111,27 @@ describe("SuaraKota M2 Citizen + GIS UI", () => {
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes("/me/reopen-requests")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  reopen_request_id: "reop-1",
+                  incident_id: "inc-2",
+                  public_ref: "SK-DONE2",
+                  incident_status: "resolved",
+                  cycle: 1,
+                  reason: "Lubang terbuka lagi setelah hujan",
+                  status: "rejected",
+                  decision_reason: "Lokasi foto berbeda",
+                  decided_at: "2026-12-08T01:00:00Z",
+                  created_at: "2026-12-07T03:00:00Z",
+                },
+              ],
+              meta: { request_id: "r5" },
+            })
+          );
+        }
         if (url.includes("/me/reports")) {
           return new Response(
             JSON.stringify({
@@ -147,6 +168,11 @@ describe("SuaraKota M2 Citizen + GIS UI", () => {
       expect(
         screen.getByText(/Foto buram dan tidak menampilkan lokasi jalan\./i)
       ).toBeInTheDocument();
+      expect(
+        screen.getByText(/Pengajuan Peninjauan Ulang \(Reopen\) Saya/i)
+      ).toBeInTheDocument();
+      expect(screen.getByText(/Lubang terbuka lagi setelah hujan/i)).toBeInTheDocument();
+      expect(screen.getByText(/Lokasi foto berbeda/i)).toBeInTheDocument();
     });
   });
 });

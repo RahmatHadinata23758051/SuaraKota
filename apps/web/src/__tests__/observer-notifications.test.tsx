@@ -290,4 +290,58 @@ describe("SuaraKota M6 Citizen Notifications & Observer Analytics UI", () => {
     expect(screen.queryByRole("button", { name: /Klaim/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Verifikasi/i })).not.toBeInTheDocument();
   });
+
+  it("links rejected incident and report notifications to personal report history instead of public 404 route", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.includes("/api/v1/me/notifications")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "note-rej-rep",
+                  incident_id: "inc-1",
+                  public_ref: "SK-PRIV1",
+                  kind: "report_rejected",
+                  title: "Laporan Ditolak",
+                  message: "Laporan Anda ditolak.",
+                  safe_payload: {
+                    public_ref: "SK-PRIV1",
+                    report_id: "rep-123",
+                    reason: "Foto tidak fokus",
+                  },
+                  read_at: null,
+                  created_at: "2026-12-08T01:00:00Z",
+                },
+                {
+                  id: "note-rej-inc",
+                  incident_id: "inc-2",
+                  public_ref: "SK-PRIV2",
+                  kind: "incident_rejected",
+                  title: "Insiden Ditolak",
+                  message: "Insiden ditolak saat verifikasi.",
+                  safe_payload: { public_ref: "SK-PRIV2" },
+                  read_at: null,
+                  created_at: "2026-12-08T02:00:00Z",
+                },
+              ],
+              meta: { request_id: "r1", next_cursor: null, unread_count: 2 },
+            })
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      })
+    );
+
+    renderWithQuery(<NotificationsPage />);
+
+    const detailLink = await screen.findByRole("link", { name: /Lihat Detail Laporan Saya/i });
+    expect(detailLink).toHaveAttribute("href", "/laporan-saya/$reportId");
+
+    const historyLink = await screen.findByRole("link", { name: /Lihat Riwayat Laporan Saya/i });
+    expect(historyLink).toHaveAttribute("href", "/laporan-saya");
+    expect(screen.queryByRole("link", { name: /Lihat Halaman Publik Insiden/i })).not.toBeInTheDocument();
+  });
 });

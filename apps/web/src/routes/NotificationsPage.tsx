@@ -163,14 +163,33 @@ export function NotificationsPage() {
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                   <div>
-                    {item.public_ref && (
-                      <Link
-                        to="/insiden/$publicRef"
-                        params={{ publicRef: item.public_ref }}
-                        className="font-semibold text-[var(--sk-primary)] underline"
-                      >
-                        Lihat Halaman Publik Insiden
-                      </Link>
+                    {(item.kind === "incident_rejected" || item.kind === "report_rejected") ? (
+                      typeof item.safe_payload?.report_id === "string" ? (
+                        <Link
+                          to="/laporan-saya/$reportId"
+                          params={{ reportId: item.safe_payload.report_id }}
+                          className="font-semibold text-[var(--sk-primary)] underline"
+                        >
+                          Lihat Detail Laporan Saya
+                        </Link>
+                      ) : (
+                        <Link
+                          to="/laporan-saya"
+                          className="font-semibold text-[var(--sk-primary)] underline"
+                        >
+                          Lihat Riwayat Laporan Saya
+                        </Link>
+                      )
+                    ) : (
+                      item.public_ref && (
+                        <Link
+                          to="/insiden/$publicRef"
+                          params={{ publicRef: item.public_ref }}
+                          className="font-semibold text-[var(--sk-primary)] underline"
+                        >
+                          Lihat Halaman Publik Insiden
+                        </Link>
+                      )
                     )}
                   </div>
 

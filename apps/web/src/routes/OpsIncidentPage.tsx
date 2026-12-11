@@ -8,6 +8,7 @@ import {
   History,
   Image as ImageIcon,
   Layers,
+  MapPin,
   Scale,
   ShieldCheck,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import {
   claimIncident,
   decideReopenRequest,
   getActorContext,
+  getOpsIncidentCandidates,
   getOpsIncidentDetail,
   moderateMedia,
   postIncidentUpdate,
@@ -43,10 +45,21 @@ export function OpsIncidentPage() {
     retry: false,
   });
 
+  const isOperator = Boolean(
+    actorQuery.isSuccess && actorQuery.data.role === "operator" && actorQuery.data.mfa_verified_in_session
+  );
+
   const detailQuery = useQuery({
     queryKey: ["ops-incident-detail", incidentId],
     queryFn: () => getOpsIncidentDetail(incidentId),
     enabled: Boolean(incidentId) && actorQuery.isSuccess,
+    retry: false,
+  });
+
+  const candidatesQuery = useQuery({
+    queryKey: ["ops-incident-candidates", incidentId],
+    queryFn: () => getOpsIncidentCandidates(incidentId),
+    enabled: Boolean(incidentId) && isOperator,
     retry: false,
   });
 
@@ -56,21 +69,25 @@ export function OpsIncidentPage() {
 
   const [publicTitle, setPublicTitle] = useState("");
   const [publicSummary, setPublicSummary] = useState("");
+  const [selectedApproveMediaIds, setSelectedApproveMediaIds] = useState<string[]>([]);
   const [rejectReason, setRejectReason] = useState("");
+  const [publicWithdrawalReason, setPublicWithdrawalReason] = useState("");
   const [agencyText, setAgencyText] = useState("");
+  const [startReason, setStartReason] = useState("");
   const [startSummary, setStartSummary] = useState("");
   const [updateVis, setUpdateVis] = useState<"internal" | "public">("internal");
   const [updateText, setUpdateText] = useState("");
   const [proofIds, setProofIds] = useState<string[]>([]);
   const [resolveSummary, setResolveSummary] = useState("");
-  const [overrideScore, setOverrideScore] = useState("80");
+  const [overrideScore, setOverrideScore] = useState("");
   const [overrideRisk, setOverrideRisk] = useState<"" | "low" | "moderate" | "high" | "critical">(
     ""
   );
   const [overrideCrit, setOverrideCrit] = useState(false);
   const [overrideReason, setOverrideReason] = useState("");
   const [releaseReason, setReleaseReason] = useState("");
-  const [reopenDecisionReason, setReopenDecisionReason] = useState("");
+  const [moderationReason, setModerationReason] = useState("");
+  const [reopenDecisionReasons, setReopenDecisionReasons] = useState<Record<string, string>>({});
 
   async function runAction(label: string, fn: () => Promise<unknown>) {
     setActionErr(null);
@@ -80,6 +97,7 @@ export function OpsIncidentPage() {
       await fn();
       setActionOk(label);
       await queryClient.invalidateQueries({ queryKey: ["ops-incident-detail", incidentId] });
+      await queryClient.invalidateQueries({ queryKey: ["ops-incident-candidates", incidentId] });
       await queryClient.invalidateQueries({ queryKey: ["ops-queue"] });
     } catch (err) {
       setActionErr(err instanceof Error ? err.message : "Operasi gagal.");
@@ -130,12 +148,36 @@ export function OpsIncidentPage() {
   }
 
   const inc = detailQuery.data;
-  const isOperator = actorQuery.data?.role === "operator" && actorQuery.data.mfa_verified_in_session;
   const isOwner = Boolean(isOperator && inc.active_assignment?.is_mine);
+  const hasPendingReopen = inc.reopen_requests.some((rr) => rr.status === "pending");
+  const canClaim = Boolean(
+    isOperator &&
+      !inc.active_assignment &&
+      inc.status !== "rejected" &&
+      (inc.status !== "resolved" || hasPendingReopen)
+  );
   const approvedHandlingMedia = inc.media
-    .filter((m) => m.incident_id === inc.id && m.moderation_state === "approved")
+    .filter(
+      (m) =>
+        m.kind === "handling_proof" &&
+        m.incident_id === inc.id &&
+        m.moderation_state === "approved"
+    )
     .map((m) => m.id);
   const allProofIds = Array.from(new Set([...approvedHandlingMedia, ...proofIds]));
+  const pendingReportMedia = inc.media.filter(
+    (m) => m.kind === "report_photo" && m.moderation_state === "pending"
+  );
+  const approvedReportMediaCount = inc.media.filter(
+    (m) => m.kind === "report_photo" && m.moderation_state === "approved"
+  ).length;
+  const nearbyCandidates = candidatesQuery.data ?? [];
+
+  function toggleApproveMedia(mediaId: string) {
+    setSelectedApproveMediaIds((prev) =>
+      prev.includes(mediaId) ? prev.filter((id) => id !== mediaId) : [...prev, mediaId]
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -147,7 +189,7 @@ export function OpsIncidentPage() {
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Kembali ke Antrean Operasional
         </Link>
-        {isOperator && !inc.active_assignment && inc.status !== "rejected" && (
+        {canClaim && (
           <button
             type="button"
             disabled={busy}
@@ -310,10 +352,22 @@ export function OpsIncidentPage() {
           </section>
 
           <section className="sk-card p-6 space-y-4">
-            <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
-              <FileText className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
-              Laporan Warga & Media
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+                <FileText className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
+                Laporan Warga & Media
+              </h2>
+              {isOwner && (
+                <input
+                  type="text"
+                  aria-label="Alasan penolakan atau pencabutan (opsional)"
+                  value={moderationReason}
+                  onChange={(e) => setModerationReason(e.target.value)}
+                  placeholder="Alasan tolak/cabut (opsional)"
+                  className="sk-input max-w-xs text-xs"
+                />
+              )}
+            </div>
             <ul className="space-y-2.5">
               {inc.reports.map((r) => (
                 <li
@@ -340,7 +394,11 @@ export function OpsIncidentPage() {
                           disabled={busy}
                           onClick={() =>
                             runAction("Laporan ditolak.", () =>
-                              reviewReport(r.id, "rejected", "Bukti laporan tidak memadai")
+                              reviewReport(
+                                r.id,
+                                "rejected",
+                                moderationReason.trim() || "Bukti laporan tidak memadai"
+                              )
                             )
                           }
                           className="sk-btn-secondary min-h-[34px] text-xs text-red-900"
@@ -351,6 +409,11 @@ export function OpsIncidentPage() {
                     )}
                   </div>
                   {r.description && <p className="text-sm text-[var(--sk-ink)]">{r.description}</p>}
+                  {r.review_reason && (
+                    <p className="text-xs text-[var(--sk-ink-muted)]">
+                      Catatan review: {r.review_reason}
+                    </p>
+                  )}
                 </li>
               ))}
             </ul>
@@ -382,12 +445,34 @@ export function OpsIncidentPage() {
                         >
                           Setujui Publik
                         </button>
+                        {m.moderation_state === "pending" && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              runAction("Media ditolak.", () =>
+                                moderateMedia(
+                                  m.id,
+                                  "rejected",
+                                  moderationReason.trim() || "Media tidak layak publikasi"
+                                )
+                              )
+                            }
+                            className="font-semibold text-amber-900 underline cursor-pointer"
+                          >
+                            Tolak
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() =>
                             runAction("Publikasi media dicabut.", () =>
-                              moderateMedia(m.id, "revoked", "Mengandung data pribadi")
+                              moderateMedia(
+                                m.id,
+                                "revoked",
+                                moderationReason.trim() || "Mengandung data pribadi"
+                              )
                             )
                           }
                           className="font-semibold text-red-800 underline cursor-pointer"
@@ -408,6 +493,64 @@ export function OpsIncidentPage() {
               ))}
             </div>
           </section>
+
+          {isOperator && (
+            <section className="sk-card p-6 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
+                  <MapPin className="h-4 w-4 text-[var(--sk-primary)]" aria-hidden="true" />
+                  Kandidat Insiden Terdekat (Internal &amp; Publik)
+                </h2>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-[var(--sk-ink-muted)]">
+                  {nearbyCandidates.length} kandidat
+                </span>
+              </div>
+              <p className="text-xs text-[var(--sk-ink-muted)]">
+                Kedekatan koordinat tidak pernah menggabungkan insiden secara otomatis. Operator meninjau
+                kandidat sebelum memverifikasi atau menolak laporan duplikat.
+              </p>
+              {candidatesQuery.isLoading ? (
+                <p className="text-xs text-[var(--sk-ink-muted)]">Memeriksa kandidat terdekat…</p>
+              ) : nearbyCandidates.length === 0 ? (
+                <p className="text-xs text-[var(--sk-ink-muted)]">
+                  Tidak ada insiden aktif kategori sama dalam radius pencarian internal (25 m).
+                </p>
+              ) : (
+                <ul className="space-y-2 text-xs">
+                  {nearbyCandidates.map((cand) => (
+                    <li
+                      key={cand.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--sk-border)] bg-[var(--sk-surface-muted)] px-3 py-2"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-semibold text-[var(--sk-ink)]">
+                            {cand.public_ref}
+                          </span>
+                          <span className="text-[var(--sk-ink-muted)]">
+                            · ±{cand.distance_m.toFixed(1)} m · {cand.visibility}
+                          </span>
+                        </div>
+                        <p className="text-[var(--sk-ink)]">
+                          {cand.public_title ?? "Belum berjudul publik"}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <StatusBadge status={cand.status} />
+                        <Link
+                          to="/ops/insiden/$incidentId"
+                          params={{ incidentId: cand.id }}
+                          className="font-semibold text-[var(--sk-primary)] underline"
+                        >
+                          Lihat
+                        </Link>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
 
           <section className="sk-card p-6 space-y-3">
             <h2 className="inline-flex items-center gap-2 text-base font-semibold text-[var(--sk-ink)]">
@@ -492,17 +635,18 @@ export function OpsIncidentPage() {
                   <form
                     onSubmit={(e: FormEvent) => {
                       e.preventDefault();
-                      void runAction("Insiden diverifikasi & dipublikasikan.", () =>
-                        verifyIncident(inc.id, {
+                      void runAction("Insiden diverifikasi & dipublikasikan.", async () => {
+                        await verifyIncident(inc.id, {
                           revision: inc.revision,
                           public_title: publicTitle.trim(),
                           public_summary: publicSummary.trim(),
                           approve_report_ids: inc.reports
                             .filter((r) => r.review_state === "pending")
                             .map((r) => r.id),
-                          approve_media_ids: [],
-                        })
-                      );
+                          approve_media_ids: selectedApproveMediaIds,
+                        });
+                        setSelectedApproveMediaIds([]);
+                      });
                     }}
                     className="space-y-2.5 rounded-md border border-[var(--sk-border)] p-4"
                   >
@@ -524,6 +668,30 @@ export function OpsIncidentPage() {
                       placeholder="Ringkasan verifikasi untuk warga"
                       className="sk-input text-sm"
                     />
+                    <div className="rounded bg-[var(--sk-surface-muted)] p-2.5 text-xs space-y-1.5">
+                      <p className="font-medium text-[var(--sk-ink)]">
+                        Foto publik terpilih saat verifikasi (sudah disetujui: {approvedReportMediaCount}, baru dipilih:{" "}
+                        {selectedApproveMediaIds.length})
+                      </p>
+                      {pendingReportMedia.length > 0 && (
+                        <ul className="space-y-1">
+                          {pendingReportMedia.map((pm, idx) => (
+                            <li key={pm.id}>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedApproveMediaIds.includes(pm.id)}
+                                  onChange={() => toggleApproveMedia(pm.id)}
+                                />
+                                <span>
+                                  Setujui Foto Laporan #{idx + 1} ({pm.width}×{pm.height}) untuk publik
+                                </span>
+                              </label>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                     <button type="submit" disabled={busy} className="sk-btn-primary w-full text-xs">
                       Verifikasi & Publikasikan
                     </button>
@@ -533,7 +701,11 @@ export function OpsIncidentPage() {
                     onSubmit={(e: FormEvent) => {
                       e.preventDefault();
                       void runAction("Insiden ditolak.", () =>
-                        rejectIncident(inc.id, { revision: inc.revision, reason: rejectReason.trim() })
+                        rejectIncident(inc.id, {
+                          revision: inc.revision,
+                          reason: rejectReason.trim(),
+                          public_withdrawal_reason: publicWithdrawalReason.trim() || undefined,
+                        })
                       );
                     }}
                     className="space-y-2.5 rounded-md border border-[var(--sk-border)] p-4"
@@ -546,6 +718,14 @@ export function OpsIncidentPage() {
                       placeholder="Alasan penolakan wajib"
                       className="sk-input text-sm"
                     />
+                    {inc.visibility === "published" && (
+                      <input
+                        value={publicWithdrawalReason}
+                        onChange={(e) => setPublicWithdrawalReason(e.target.value)}
+                        placeholder="Ringkasan pencabutan publik (aman tanpa PII)"
+                        className="sk-input text-sm"
+                      />
+                    )}
                     <button type="submit" disabled={busy} className="sk-btn-secondary w-full text-xs text-red-900">
                       Tolak Insiden
                     </button>
@@ -561,6 +741,7 @@ export function OpsIncidentPage() {
                       startIncident(inc.id, {
                         revision: inc.revision,
                         agency_text: agencyText.trim() || undefined,
+                        reason: startReason.trim() || undefined,
                         public_summary: startSummary.trim() || undefined,
                       })
                     );
@@ -569,10 +750,15 @@ export function OpsIncidentPage() {
                 >
                   <h3 className="text-sm font-semibold">Mulai Penanganan (verified → in_progress)</h3>
                   <input
-                    required
                     value={agencyText}
                     onChange={(e) => setAgencyText(e.target.value)}
-                    placeholder="Keterangan dinas/unit pelaksana"
+                    placeholder="Keterangan dinas/unit pelaksana (atau isi alasan di bawah)"
+                    className="sk-input text-sm"
+                  />
+                  <input
+                    value={startReason}
+                    onChange={(e) => setStartReason(e.target.value)}
+                    placeholder="Alasan / keterangan penugasan (jika dinas belum tersedia)"
                     className="sk-input text-sm"
                   />
                   <input
@@ -581,7 +767,11 @@ export function OpsIncidentPage() {
                     placeholder="Ringkasan publik opsional"
                     className="sk-input text-sm"
                   />
-                  <button type="submit" disabled={busy} className="sk-btn-primary w-full text-xs">
+                  <button
+                    type="submit"
+                    disabled={busy || (!agencyText.trim() && !startReason.trim())}
+                    className="sk-btn-primary w-full text-xs"
+                  >
                     Mulai Penanganan
                   </button>
                 </form>
@@ -634,51 +824,76 @@ export function OpsIncidentPage() {
                   <h3 className="text-sm font-semibold">Tinjau Permintaan Reopen</h3>
                   {inc.reopen_requests
                     .filter((rr) => rr.status === "pending")
-                    .map((rr) => (
-                      <div key={rr.id} className="space-y-2 text-sm">
-                        <p>Alasan warga: {rr.reason}</p>
-                        <input
-                          value={reopenDecisionReason}
-                          onChange={(e) => setReopenDecisionReason(e.target.value)}
-                          placeholder="Alasan keputusan reopen"
-                          className="sk-input bg-white text-sm"
-                        />
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            disabled={busy || !reopenDecisionReason.trim()}
-                            onClick={() =>
-                              runAction("Reopen disetujui; siklus baru dibuka.", () =>
-                                decideReopenRequest(rr.id, {
-                                  revision: inc.revision,
-                                  decision: "approved",
-                                  reason: reopenDecisionReason.trim(),
-                                })
-                              )
+                    .map((rr) => {
+                      const rrReason = reopenDecisionReasons[rr.id] ?? "";
+                      const rrPhotos = inc.media.filter((m) => m.reopen_request_id === rr.id);
+                      return (
+                        <div key={rr.id} className="space-y-2 text-sm">
+                          <p>Alasan warga: {rr.reason}</p>
+                          {rrPhotos.length > 0 && (
+                            <div className="grid grid-cols-2 gap-2">
+                              {rrPhotos.map((pm) => (
+                                <div
+                                  key={pm.id}
+                                  className="overflow-hidden rounded border border-[var(--sk-border)] bg-slate-900"
+                                >
+                                  <AuthenticatedMediaImage
+                                    mediaId={pm.id}
+                                    alt={`Foto bukti reopen (${pm.width}×${pm.height})`}
+                                    className="h-24 w-full object-cover"
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <input
+                            value={rrReason}
+                            onChange={(e) =>
+                              setReopenDecisionReasons((prev) => ({
+                                ...prev,
+                                [rr.id]: e.target.value,
+                              }))
                             }
-                            className="sk-btn-primary text-xs"
-                          >
-                            Setujui Reopen
-                          </button>
-                          <button
-                            type="button"
-                            disabled={busy || !reopenDecisionReason.trim()}
-                            onClick={() =>
-                              runAction("Permintaan reopen ditolak.", () =>
-                                decideReopenRequest(rr.id, {
-                                  revision: inc.revision,
-                                  decision: "rejected",
-                                  reason: reopenDecisionReason.trim(),
-                                })
-                              )
-                            }
-                            className="sk-btn-secondary text-xs text-red-900"
-                          >
-                            Tolak Reopen
-                          </button>
+                            placeholder="Alasan keputusan reopen"
+                            className="sk-input bg-white text-sm"
+                          />
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              disabled={busy || !rrReason.trim()}
+                              onClick={() =>
+                                runAction("Reopen disetujui; siklus baru dibuka.", () =>
+                                  decideReopenRequest(rr.id, {
+                                    revision: inc.revision,
+                                    decision: "approved",
+                                    reason: rrReason.trim(),
+                                  })
+                                )
+                              }
+                              className="sk-btn-primary text-xs"
+                            >
+                              Setujui Reopen
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || !rrReason.trim()}
+                              onClick={() =>
+                                runAction("Permintaan reopen ditolak.", () =>
+                                  decideReopenRequest(rr.id, {
+                                    revision: inc.revision,
+                                    decision: "rejected",
+                                    reason: rrReason.trim(),
+                                  })
+                                )
+                              }
+                              className="sk-btn-secondary text-xs text-red-900"
+                            >
+                              Tolak Reopen
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                 </div>
               )}
 
